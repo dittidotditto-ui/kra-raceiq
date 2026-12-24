@@ -1,0 +1,501 @@
+"""
+Leak-free feature engineering for Korean horse racing (KRA) covering all 16 handicapping factors:
+
+1. 말혈통 (Pedigree/Bloodline): Sire career win/top-3 & distance-category progeny rate
+2. 기수 (Jockey): Jockey win/top-3 & jockey-trainer combo synergy
+3. 훈련상태 (Training/Fitness): Training score & relative fitness vs field
+4-6. 선행/선입/추입 (Running Style & Pace Scenario): Front-runner, Stalker, Closer + pace pressure
+7. 날씨 (Weather): Sunny, Cloudy, Rain, Snow
+8. 주로상태 (Track Condition): 건조/양호/다습/포화/불량 + horse track-condition affinity
+9. 함수율 (Moisture Content %): Exact track moisture % + wet-sand speed interaction
+10. 출발 게이트이점 (Gate Bias): Track- & distance-weighted inside gate bias
+11-13. 단거리/중거리/장거리 (Sprint/Middle/Long): Distance category + horse & sire affinity
+14. 휴양마 (Layoff Horse): Days since last race & 60+ day layoff flag
+15. 배당 (Odds): Market implied probability & odds rank
+16. 서울/부산/제주/영천 주로 특성 (Track Characteristics): Homestretch length, pace bias, gate bias
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import datetime
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from .demo_data import MOISTURE_RANGE_BY_COND, TRACKS, get_distance_category
+
+FEATURE_COLUMNS: list[str] = [
+    # Track & race characteristics (서울/부산/제주/영천 주로 특성)
+    "meet",
+    "track_stretch_m",
+    "track_inside_bias",
+    "rc_dist",
+    "is_sprint",
+    "is_middle",
+    "is_long",
+    "weather_code",
+    "is_rain_snow",
+    "track_cond_code",
+    "moisture_pct",
+    "n_runners",
+    # Gate / Post position bias (출발 게이트이점)
+    "chul_no",
+    "gate_rel",
+    "track_gate_bias_score",
+    # Horse physical & rating
+    "age",
+    "sex_code",
+    "rating",
+    "rating_rel",
+    "rating_rank",
+    "wg_budam",
+    "wg_budam_rel",
+    "wg_hr",
+    "wg_diff",
+    "abs_wg_diff",
+    # Training condition / Fitness (훈련상태)
+    "training_score",
+    "training_score_rel",
+    # Running style & Pace scenario (선행/선입/추입 전개)
+    "is_front_runner",
+    "is_stalker",
+    "is_closer",
+    "pace_front_advantage",
+    "pace_closer_advantage",
+    "moisture_front_interaction",
+    "track_pace_fit",
+    # Horse historical form & Layoff (휴양마)
+    "hr_starts",
+    "hr_win_rate",
+    "hr_top3_rate",
+    "hr_avg_ord",
+    "hr_recent3_avg_ord",
+    "hr_recent3_top3_rate",
+    "hr_dist_cat_top3_rate",
+    "hr_cond_top3_rate",
+    "days_since_last_race",
+    "is_layoff_horse",
+    # Bloodline / Pedigree (말혈통)
+    "sire_win_rate",
+    "sire_top3_rate",
+    "sire_dist_top3_rate",
+    # Jockey & Trainer (기수/조교사)
+    "jk_starts",
+    "jk_win_rate",
+    "jk_top3_rate",
+    "tr_starts",
+    "tr_win_rate",
+    "tr_top3_rate",
+    "jk_tr_top3_rate",
+    # Market Odds (배당)
+    "implied_prob",
+    "implied_prob_norm",
+    "odds_rank",
+]
+
+FEATURE_LABELS: dict[str, str] = {
+    "implied_prob_norm": "Market Implied Win % (단승 배당)",
+    "implied_prob": "Raw Market Probability (배당)",
+    "odds_rank": "Odds Favorite Rank (배당 순위)",
+    "rating_rel": "Rating vs Field (레이팅 편차)",
+    "rating": "KRA Official Rating (레이팅)",
+    "rating_rank": "Rating Rank in Race",
+    "hr_recent3_avg_ord": "Recent 3-Race Form (최근 3전 순위)",
+    "hr_recent3_top3_rate": "Recent 3-Race Top-3 %",
+    "hr_avg_ord": "Career Avg Finish",
+    "hr_win_rate": "Horse Career Win % (승률)",
+    "hr_top3_rate": "Horse Career Top-3 % (연승률)",
+    "hr_dist_cat_top3_rate": "Sprint/Mid/Long Affinity (거리 적성)",
+    "hr_cond_top3_rate": "Track Condition Affinity (주로 적성)",
+    "sire_win_rate": "Pedigree / Sire Win % (말혈통 승률)",
+    "sire_top3_rate": "Pedigree / Sire Top-3 % (말혈통 연승률)",
+    "sire_dist_top3_rate": "Pedigree Distance Aptitude (혈통 거리적성)",
+    "training_score": "Training Fitness Score (훈련상태)",
+    "training_score_rel": "Training Fitness vs Field (훈련상태 편차)",
+    "pace_front_advantage": "Front-Runner Pace Edge (선행 전개 이점)",
+    "pace_closer_advantage": "Closer Pace Edge (추입 전개 이점)",
+    "moisture_front_interaction": "Moisture % x Front Speed (함수율×선행)",
+    "track_pace_fit": "Track Characteristics x Pace (주로특성×전개)",
+    "moisture_pct": "Track Moisture % (함수율)",
+    "weather_code": "Weather Condition (날씨)",
+    "is_layoff_horse": "Layoff Horse Flag ≥60d (휴양마)",
+    "days_since_last_race": "Days Since Last Start (출주 간격)",
+    "track_gate_bias_score": "Post Position Gate Bias (출발 게이트이점)",
+    "track_stretch_m": "Track Homestretch Length (경기장 직선주로)",
+    "jk_win_rate": "Jockey Win % (기수 승률)",
+    "jk_top3_rate": "Jockey Top-3 % (기수 연승률)",
+    "tr_win_rate": "Trainer Win % (조교사 승률)",
+    "tr_top3_rate": "Trainer Top-3 % (조교사 연승률)",
+    "jk_tr_top3_rate": "Jockey-Trainer Combo %",
+    "wg_budam_rel": "Carried Weight vs Field (부담중량 편차)",
+    "wg_budam": "Carried Weight (부담중량)",
+    "abs_wg_diff": "Horse Weight Fluctuation (마체중 변동폭)",
+}
+
+SEX_MAP = {"수": 0, "암": 1, "거": 2}
+COND_MAP = {"건조": 0, "양호": 1, "다습": 2, "포화": 3, "불량": 4}
+WEATHER_MAP = {"맑음": 0, "흐림": 1, "비": 2, "눈": 3}
+
+
+def _parse_date(rc_date: str) -> datetime:
+    s = str(rc_date).replace("-", "").strip()
+    try:
+        return datetime.strptime(s[:8], "%Y%m%d")
+    except ValueError:
+        return datetime(2026, 1, 1)
+
+
+def _smoothed_rate(successes: float, trials: float, prior_rate: float, prior_strength: float = 5.0) -> float:
+    return (successes + prior_rate * prior_strength) / (trials + prior_strength)
+
+
+class HistoricalStatsTracker:
+    """Tracks cumulative entity stats chronologically without future leakage."""
+
+    def __init__(self) -> None:
+        # horse_key -> list of (dt, ord, dist_cat_ko, cond, ord1c_rel)
+        self.horse: dict[str, list[tuple[datetime, int, str, str, float]]] = defaultdict(list)
+        # sire_name -> list of (ord, dist_cat_ko)
+        self.sire: dict[str, list[tuple[int, str]]] = defaultdict(list)
+        self.jockey: dict[str, list[int]] = defaultdict(list)
+        self.trainer: dict[str, list[int]] = defaultdict(list)
+        self.combo: dict[tuple[str, str], list[int]] = defaultdict(list)
+
+    def infer_running_style(self, row: dict[str, Any]) -> str:
+        explicit = str(row.get("running_style") or "").strip()
+        if explicit in ("선행", "선입", "추입"):
+            return explicit
+        hr_key = str(row.get("hr_no") or row.get("hr_name") or "")
+        h_hist = self.horse.get(hr_key, [])
+        if h_hist:
+            avg_early = float(np.mean([r[4] for r in h_hist[-5:]]))
+            if avg_early <= 0.34:
+                return "선행"
+            if avg_early <= 0.67:
+                return "선입"
+            return "추입"
+        return "선입"
+
+    def get_entity_features(self, row: dict[str, Any]) -> dict[str, float]:
+        hr_key = str(row.get("hr_no") or row.get("hr_name") or "")
+        sire_key = str(row.get("sire_name") or "").strip()
+        jk_key = str(row.get("jk_name") or "")
+        tr_key = str(row.get("tr_name") or "")
+        rc_dt = _parse_date(str(row.get("rc_date", "20260101")))
+        rc_dist = int(row.get("rc_dist", 1200) or 1200)
+        dist_cat_ko, _ = get_distance_category(rc_dist)
+        cond = str(row.get("track_cond", "양호") or "양호")
+
+        h_hist = self.horse.get(hr_key, [])
+        n_h = len(h_hist)
+        if n_h > 0:
+            ords = [r[1] for r in h_hist]
+            wins = sum(1 for o in ords if o == 1)
+            top3 = sum(1 for o in ords if o <= 3)
+            hr_win_rate = _smoothed_rate(wins, n_h, 0.10, 4.0)
+            hr_top3_rate = _smoothed_rate(top3, n_h, 0.30, 4.0)
+            hr_avg_ord = float(np.mean(ords))
+
+            recent3 = ords[-3:]
+            hr_recent3_avg_ord = float(np.mean(recent3))
+            hr_recent3_top3_rate = _smoothed_rate(
+                sum(1 for o in recent3 if o <= 3), len(recent3), hr_top3_rate, 2.0
+            )
+
+            dist_ords = [r[1] for r in h_hist if r[2] == dist_cat_ko]
+            hr_dist_cat_top3_rate = _smoothed_rate(
+                sum(1 for o in dist_ords if o <= 3), len(dist_ords), hr_top3_rate, 3.0
+            )
+
+            cond_ords = [r[1] for r in h_hist if r[3] == cond]
+            hr_cond_top3_rate = _smoothed_rate(
+                sum(1 for o in cond_ords if o <= 3), len(cond_ords), hr_top3_rate, 3.0
+            )
+
+            days_since = max(1, (rc_dt - h_hist[-1][0]).days)
+            days_since = min(days_since, 240)
+            is_layoff = 1.0 if days_since >= 60 else 0.0
+        else:
+            hr_win_rate = 0.10
+            hr_top3_rate = 0.30
+            hr_avg_ord = 5.5
+            hr_recent3_avg_ord = 5.5
+            hr_recent3_top3_rate = 0.30
+            hr_dist_cat_top3_rate = 0.30
+            hr_cond_top3_rate = 0.30
+            days_since = 35
+            is_layoff = 0.0
+
+        # Pedigree / Sire bloodline stats (말혈통)
+        s_hist = self.sire.get(sire_key, []) if sire_key else []
+        n_s = len(s_hist)
+        sire_win_rate = _smoothed_rate(sum(1 for o, _ in s_hist if o == 1), n_s, 0.10, 12.0)
+        sire_top3_rate = _smoothed_rate(sum(1 for o, _ in s_hist if o <= 3), n_s, 0.30, 12.0)
+        s_dist = [o for o, dc in s_hist if dc == dist_cat_ko]
+        sire_dist_top3_rate = _smoothed_rate(
+            sum(1 for o in s_dist if o <= 3), len(s_dist), sire_top3_rate, 6.0
+        )
+
+        # Jockey & Trainer
+        j_hist = self.jockey.get(jk_key, [])
+        n_j = len(j_hist)
+        jk_win_rate = _smoothed_rate(sum(1 for o in j_hist if o == 1), n_j, 0.10, 10.0)
+        jk_top3_rate = _smoothed_rate(sum(1 for o in j_hist if o <= 3), n_j, 0.30, 10.0)
+
+        t_hist = self.trainer.get(tr_key, [])
+        n_t = len(t_hist)
+        tr_win_rate = _smoothed_rate(sum(1 for o in t_hist if o == 1), n_t, 0.10, 10.0)
+        tr_top3_rate = _smoothed_rate(sum(1 for o in t_hist if o <= 3), n_t, 0.30, 10.0)
+
+        c_hist = self.combo.get((jk_key, tr_key), [])
+        jk_tr_top3_rate = _smoothed_rate(
+            sum(1 for o in c_hist if o <= 3), len(c_hist), (jk_top3_rate + tr_top3_rate) / 2.0, 5.0
+        )
+
+        return {
+            "hr_starts": float(n_h),
+            "hr_win_rate": hr_win_rate,
+            "hr_top3_rate": hr_top3_rate,
+            "hr_avg_ord": hr_avg_ord,
+            "hr_recent3_avg_ord": hr_recent3_avg_ord,
+            "hr_recent3_top3_rate": hr_recent3_top3_rate,
+            "hr_dist_cat_top3_rate": hr_dist_cat_top3_rate,
+            "hr_cond_top3_rate": hr_cond_top3_rate,
+            "days_since_last_race": float(days_since),
+            "is_layoff_horse": is_layoff,
+            "sire_win_rate": sire_win_rate,
+            "sire_top3_rate": sire_top3_rate,
+            "sire_dist_top3_rate": sire_dist_top3_rate,
+            "jk_starts": float(n_j),
+            "jk_win_rate": jk_win_rate,
+            "jk_top3_rate": jk_top3_rate,
+            "tr_starts": float(n_t),
+            "tr_win_rate": tr_win_rate,
+            "tr_top3_rate": tr_top3_rate,
+            "jk_tr_top3_rate": jk_tr_top3_rate,
+        }
+
+    def update_race(self, race_rows: list[dict[str, Any]]) -> None:
+        n_runners = max(len(race_rows), 1)
+        for row in race_rows:
+            ord_val = row.get("ord")
+            if ord_val is None or pd.isna(ord_val):
+                continue
+            ord_int = int(ord_val)
+            hr_key = str(row.get("hr_no") or row.get("hr_name") or "")
+            sire_key = str(row.get("sire_name") or "").strip()
+            jk_key = str(row.get("jk_name") or "")
+            tr_key = str(row.get("tr_name") or "")
+            rc_dt = _parse_date(str(row.get("rc_date", "20260101")))
+            rc_dist = int(row.get("rc_dist", 1200) or 1200)
+            dist_cat_ko, _ = get_distance_category(rc_dist)
+            cond = str(row.get("track_cond", "양호") or "양호")
+
+            ord1c = row.get("ord1c")
+            if ord1c is not None and not pd.isna(ord1c) and float(ord1c) > 0:
+                early_rel = float(ord1c) / n_runners
+            else:
+                st = str(row.get("running_style") or "")
+                early_rel = 0.2 if st == "선행" else (0.85 if st == "추입" else 0.5)
+
+            self.horse[hr_key].append((rc_dt, ord_int, dist_cat_ko, cond, early_rel))
+            if sire_key:
+                self.sire[sire_key].append((ord_int, dist_cat_ko))
+            if jk_key:
+                self.jockey[jk_key].append(ord_int)
+            if tr_key:
+                self.trainer[tr_key].append(ord_int)
+            if jk_key and tr_key:
+                self.combo[(jk_key, tr_key)].append(ord_int)
+
+
+def build_race_feature_rows(
+    race_entries: list[dict[str, Any]],
+    tracker: HistoricalStatsTracker,
+) -> tuple[pd.DataFrame, list[str], dict[str, Any]]:
+    """
+    Compute full feature matrix for a single race.
+    Returns (X_df, resolved_styles_per_runner, pace_summary).
+    """
+    n = len(race_entries)
+    if n == 0:
+        return pd.DataFrame(columns=FEATURE_COLUMNS), [], {}
+
+    ratings = np.array([float(r.get("rating") or 50.0) for r in race_entries], dtype=float)
+    wg_budams = np.array([float(r.get("wg_budam") or 54.0) for r in race_entries], dtype=float)
+    train_scores = np.array([float(r.get("training_score") or 70.0) for r in race_entries], dtype=float)
+    mean_rating = float(np.mean(ratings))
+    mean_budam = float(np.mean(wg_budams))
+    mean_train = float(np.mean(train_scores))
+
+    rating_ranks = pd.Series(ratings).rank(ascending=False, method="min").to_numpy()
+
+    # Running styles & race pace scenario (전개 분석)
+    styles = [tracker.infer_running_style(r) for r in race_entries]
+    n_front = sum(1 for s in styles if s == "선행")
+    n_stalker = sum(1 for s in styles if s == "선입")
+    n_closer = sum(1 for s in styles if s == "추입")
+
+    if n_front <= 1:
+        pace_label = "Slow / Lone Speed (단독 선행 유리)"
+    elif n_front >= 4:
+        pace_label = "Fast / Hot Pace (하이페이스 — 추입 유리)"
+    else:
+        pace_label = "Balanced Pace (평균 페이스 — 선입 유리)"
+
+    pace_summary = {
+        "n_front": n_front,
+        "n_stalker": n_stalker,
+        "n_closer": n_closer,
+        "pace_label": pace_label,
+    }
+
+    # Market implied probabilities
+    raw_probs = []
+    for r in race_entries:
+        odds = r.get("win_odds")
+        if odds is not None and not pd.isna(odds) and float(odds) > 1.0:
+            raw_probs.append(1.0 / float(odds))
+        else:
+            raw_probs.append(np.nan)
+    raw_probs_arr = np.array(raw_probs, dtype=float)
+    if np.all(np.isnan(raw_probs_arr)):
+        raw_probs_arr = np.full(n, 1.0 / n, dtype=float)
+    else:
+        med = float(np.nanmedian(raw_probs_arr))
+        raw_probs_arr = np.where(np.isnan(raw_probs_arr), med, raw_probs_arr)
+
+    norm_probs = raw_probs_arr / max(float(np.sum(raw_probs_arr)), 1e-9)
+    odds_ranks = pd.Series(norm_probs).rank(ascending=False, method="min").to_numpy()
+
+    rows = []
+    for idx, r in enumerate(race_entries):
+        ent_feats = tracker.get_entity_features(r)
+        meet = int(r.get("meet") or 1)
+        track = TRACKS.get(meet, TRACKS[1])
+        chul_no = int(r.get("chul_no") or (idx + 1))
+        rc_dist = int(r.get("rc_dist") or 1200)
+        dist_cat_ko, _ = get_distance_category(rc_dist)
+        is_sprint = 1.0 if dist_cat_ko == "단거리" else 0.0
+        is_middle = 1.0 if dist_cat_ko == "중거리" else 0.0
+        is_long = 1.0 if dist_cat_ko == "장거리" else 0.0
+
+        cond = str(r.get("track_cond") or "양호")
+        moisture_raw = r.get("moisture_pct")
+        if moisture_raw is None or pd.isna(moisture_raw):
+            lo, hi = MOISTURE_RANGE_BY_COND.get(cond, (6, 9))
+            moisture_pct = float((lo + hi) // 2)
+        else:
+            moisture_pct = float(moisture_raw)
+
+        weather = str(r.get("weather") or "맑음")
+        weather_code = float(WEATHER_MAP.get(weather, 0))
+        is_rain_snow = 1.0 if weather in ("비", "눈") else 0.0
+
+        gate_rel = (chul_no - 1) / max(n - 1, 1)
+        # Track-specific inside gate bias (stronger on sprints and Seoul/Jeju)
+        track_gate_bias_score = (1.0 - gate_rel) * track["inside_gate_bias"] * (1.4 if is_sprint else 0.7)
+
+        style = styles[idx]
+        is_front = 1.0 if style == "선행" else 0.0
+        is_stalker = 1.0 if style == "선입" else 0.0
+        is_closer = 1.0 if style == "추입" else 0.0
+
+        # Pace interactions
+        pace_front_adv = 0.0
+        if is_front:
+            pace_front_adv = 1.0 if n_front <= 1 else (-1.0 if n_front >= 4 else 0.0)
+        pace_closer_adv = 1.0 if (is_closer and n_front >= 4) else 0.0
+        moisture_front_inter = is_front * (1.0 if moisture_pct >= 12.0 else 0.0)
+
+        # Track characteristics x Pace fit (서울/제주=선행, 부산=추입, 영천=선입)
+        pace_bias = track["pace_bias"]
+        if (pace_bias == "front" and is_front) or (pace_bias == "closer" and is_closer) or (pace_bias == "balanced" and is_stalker):
+            track_pace_fit = 1.0
+        else:
+            track_pace_fit = 0.0
+
+        wg_diff = float(r.get("wg_diff") or 0.0)
+
+        feat = {
+            "meet": float(meet),
+            "track_stretch_m": float(track["stretch_m"]),
+            "track_inside_bias": float(track["inside_gate_bias"]),
+            "rc_dist": float(rc_dist),
+            "is_sprint": is_sprint,
+            "is_middle": is_middle,
+            "is_long": is_long,
+            "weather_code": weather_code,
+            "is_rain_snow": is_rain_snow,
+            "track_cond_code": float(COND_MAP.get(cond, 1)),
+            "moisture_pct": moisture_pct,
+            "n_runners": float(n),
+            "chul_no": float(chul_no),
+            "gate_rel": gate_rel,
+            "track_gate_bias_score": track_gate_bias_score,
+            "age": float(r.get("age") or 4),
+            "sex_code": float(SEX_MAP.get(str(r.get("sex") or "수"), 0)),
+            "rating": float(ratings[idx]),
+            "rating_rel": float(ratings[idx] - mean_rating),
+            "rating_rank": float(rating_ranks[idx]),
+            "wg_budam": float(wg_budams[idx]),
+            "wg_budam_rel": float(wg_budams[idx] - mean_budam),
+            "wg_hr": float(r.get("wg_hr") or (315.0 if meet == 2 else 480.0)),
+            "wg_diff": wg_diff,
+            "abs_wg_diff": abs(wg_diff),
+            "training_score": float(train_scores[idx]),
+            "training_score_rel": float(train_scores[idx] - mean_train),
+            "is_front_runner": is_front,
+            "is_stalker": is_stalker,
+            "is_closer": is_closer,
+            "pace_front_advantage": pace_front_adv,
+            "pace_closer_advantage": pace_closer_adv,
+            "moisture_front_interaction": moisture_front_inter,
+            "track_pace_fit": track_pace_fit,
+            **ent_feats,
+            "implied_prob": float(raw_probs_arr[idx]),
+            "implied_prob_norm": float(norm_probs[idx]),
+            "odds_rank": float(odds_ranks[idx]),
+        }
+        rows.append(feat)
+
+    return pd.DataFrame(rows, columns=FEATURE_COLUMNS), styles, pace_summary
+
+
+def build_training_dataset(
+    history_df: pd.DataFrame,
+) -> tuple[pd.DataFrame, pd.DataFrame, HistoricalStatsTracker]:
+    """
+    Chronologically builds leak-free feature matrix for all historical races.
+    Returns (X_df, meta_df, fitted_tracker).
+    """
+    df = history_df.copy()
+    df = df.sort_values(["rc_date", "meet", "rc_no", "chul_no"]).reset_index(drop=True)
+
+    tracker = HistoricalStatsTracker()
+    feature_frames: list[pd.DataFrame] = []
+    meta_rows: list[dict[str, Any]] = []
+
+    for race_id, group in df.groupby("race_id", sort=False):
+        race_entries = group.to_dict(orient="records")
+        feats, _, _ = build_race_feature_rows(race_entries, tracker)
+        feature_frames.append(feats)
+        for r in race_entries:
+            meta_rows.append(
+                {
+                    "race_id": race_id,
+                    "rc_date": r["rc_date"],
+                    "meet": r["meet"],
+                    "ord": int(r["ord"]),
+                    "is_win": 1 if int(r["ord"]) == 1 else 0,
+                    "is_top3": 1 if int(r["ord"]) <= 3 else 0,
+                    "win_odds": r.get("win_odds"),
+                }
+            )
+        tracker.update_race(race_entries)
+
+    X_df = pd.concat(feature_frames, ignore_index=True)
+    meta_df = pd.DataFrame(meta_rows)
+    return X_df, meta_df, tracker

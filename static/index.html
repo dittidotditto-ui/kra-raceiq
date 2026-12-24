@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KRA RaceIQ — Korean Horse Racing Prediction System</title>
+  <link rel="stylesheet" href="/static/styles.css?v=3" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-badge">KRA</div>
+        <div>
+          <h1>KRA RaceIQ <span class="ko-sub" data-i18n="brand_sub">한국마사회 경마 예측 시스템</span></h1>
+          <p class="subtitle" data-i18n="brand_desc">ML Win &amp; Top-3 Probability Engine • Seoul • Busan-Gyeongnam • Jeju • Yeongcheon</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button id="btn-lang-toggle" class="btn btn-outline btn-sm" title="Switch Language / 언어 전환">🌐 한국어</button>
+        <span id="data-mode-pill" class="status-pill warn">DEMO DATA</span>
+        <span id="model-status-pill" class="status-pill">Loading model...</span>
+        <button id="btn-retrain" class="btn btn-secondary" data-i18n="btn_retrain">Retrain Model</button>
+      </div>
+    </header>
+
+    <!-- Navigation Tabs -->
+    <nav class="tabs">
+      <button class="tab active" data-tab="predictions" data-i18n="tab_predictions">Race Predictions</button>
+      <button class="tab" data-tab="kra-api" data-i18n="tab_kra">Real KRA Data &amp; Sync (data.go.kr)</button>
+      <button class="tab" data-tab="upload" data-i18n="tab_upload">CSV Upload &amp; What-If</button>
+      <button class="tab" data-tab="diagnostics" data-i18n="tab_diagnostics">Model Diagnostics</button>
+    </nav>
+
+    <!-- TAB 1: RACE PREDICTIONS -->
+    <section id="tab-predictions" class="tab-panel active">
+      <div id="demo-notice" class="notice-banner hidden">
+        <div data-i18n-html="demo_notice_html">
+          <strong>Demo Mode:</strong> Showing sample KRA races. Once you have your free <code>data.go.kr</code> API key, sync real KRA history and load live race days in one click.
+        </div>
+        <button id="btn-go-kra" class="btn btn-primary btn-sm" data-i18n="btn_connect_real">Connect Real KRA Data</button>
+      </div>
+
+      <div class="controls-bar">
+        <div class="track-pills" id="track-filter">
+          <button class="pill active" data-meet="all" data-i18n="track_all">All Tracks</button>
+          <button class="pill" data-meet="1" data-i18n="track_seoul">Seoul (서울)</button>
+          <button class="pill" data-meet="3" data-i18n="track_busan">Busan-Gyeongnam (부경)</button>
+          <button class="pill" data-meet="4" data-i18n="track_yeongcheon">Yeongcheon (영천)</button>
+          <button class="pill" data-meet="2" data-i18n="track_jeju">Jeju (제주)</button>
+        </div>
+        <div class="race-selector-wrap">
+          <label for="race-select" data-i18n="label_select_race">Select Race:</label>
+          <select id="race-select"></select>
+        </div>
+      </div>
+
+      <!-- Race Summary Banner -->
+      <div id="race-banner" class="race-banner"></div>
+
+      <!-- KPI Cards -->
+      <div class="kpi-grid" id="kpi-grid"></div>
+
+      <!-- Main Prediction Table -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 data-i18n="table_title">Runner Win &amp; Top-3 Probabilities</h2>
+            <p class="muted" data-i18n="table_sub">Sorted by predicted win probability. Positive EV (≥ 1.10) highlights potential value picks vs market odds.</p>
+          </div>
+          <div class="table-actions">
+            <button id="btn-edit-race" class="btn btn-outline" data-i18n="btn_whatif">Edit / What-If Simulation</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table id="pred-table">
+            <thead>
+              <tr>
+                <th data-i18n="th_rank">Rank</th>
+                <th data-i18n="th_gate">Gate</th>
+                <th data-i18n="th_horse">Horse / Bloodline (마명·혈통)</th>
+                <th data-i18n="th_style">Style (전개)</th>
+                <th data-i18n="th_train">Train (훈련)</th>
+                <th data-i18n="th_jk">Jockey / Trainer</th>
+                <th data-i18n="th_rating">Rating</th>
+                <th data-i18n="th_wt">Wt (부담)</th>
+                <th data-i18n="th_win">Win % (단승)</th>
+                <th data-i18n="th_top3">Top-3 % (연승)</th>
+                <th data-i18n="th_odds">Fair / Mkt</th>
+                <th data-i18n="th_ev">EV / Edge</th>
+                <th data-i18n="th_factors">Key Factors</th>
+              </tr>
+            </thead>
+            <tbody id="pred-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Exotic Combinations (Harville) -->
+      <div class="exotics-grid">
+        <div class="card">
+          <h3 data-i18n-html="exotic_quinella_title">Top Quinella <span class="ko-tag">복승 (1-2 Any Order)</span></h3>
+          <div id="exotic-quinella" class="exotic-list"></div>
+        </div>
+        <div class="card">
+          <h3 data-i18n-html="exotic_exacta_title">Top Exacta <span class="ko-tag">쌍승 (1st → 2nd Exact)</span></h3>
+          <div id="exotic-exacta" class="exotic-list"></div>
+        </div>
+        <div class="card">
+          <h3 data-i18n-html="exotic_trifecta_title">Top Trifecta Box <span class="ko-tag">삼복승 (Top 3 Any Order)</span></h3>
+          <div id="exotic-trifecta" class="exotic-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: REAL KRA DATA & SYNC -->
+    <section id="tab-kra-api" class="tab-panel">
+      <div class="two-col">
+        <!-- Step 1: API Key -->
+        <div class="card">
+          <div class="step-tag" data-i18n="step1_tag">STEP 1</div>
+          <h2 data-i18n="step1_title">Connect data.go.kr Service Key</h2>
+          <p class="muted" data-i18n-html="step1_desc">Save your KRA Open API key once locally. It powers both historical results (<code>API214_1</code>) and live racecards (<code>API26_2</code>).</p>
+          <div class="form-grid">
+            <div class="field full">
+              <label for="kra-key"><span data-i18n="label_api_key">data.go.kr Service Key</span> <span id="key-saved-badge" class="ko-tag"></span></label>
+              <input id="kra-key" type="password" data-i18n-placeholder="ph_api_key" placeholder="Paste your Encoding or Decoding serviceKey..." />
+            </div>
+            <div class="field full row-gap">
+              <button id="btn-save-key" class="btn btn-primary" type="button" data-i18n="btn_save_key">Save Key</button>
+              <button id="btn-test-key" class="btn btn-secondary" type="button" data-i18n="btn_test_key">Test Connection</button>
+            </div>
+          </div>
+          <div id="key-msg" class="alert hidden"></div>
+
+          <div class="info-box" data-i18n-html="setup_guide_html">
+            <strong>Quick Setup on data.go.kr (free):</strong>
+            <ol>
+              <li>Request access (활용신청) to <strong>한국마사회_경주성적표</strong> (<code>API214_1</code>) and <strong>한국마사회_출전표 상세정보</strong> (<code>API26_2</code>).</li>
+              <li>Copy your <em>일반 인증키</em> from <em>마이페이지 → 오픈API → 개발계정</em> and paste it above.</li>
+              <li>Wait ~10–30 min if the key was just issued, then click <strong>Test Connection</strong>.</li>
+            </ol>
+          </div>
+        </div>
+
+        <!-- Step 2: Historical Sync & Continuous Learning -->
+        <div class="card">
+          <div class="step-tag" data-i18n="step2_tag">STEP 2</div>
+          <h2 data-i18n="step2_title">Sync Real Results &amp; Auto-Update Model</h2>
+          <p class="muted" data-i18n="step2_desc">Downloads finished KRA races into local SQLite and retrains the ML model. When today's races finish, sync to immediately update next week's predictions.</p>
+
+          <div id="db-stats-box" class="summary-grid" style="margin-bottom: 14px;"></div>
+
+          <div class="row-gap" style="margin-bottom: 14px;">
+            <button class="btn btn-primary btn-sync" data-days="7" type="button" data-i18n="btn_sync_7">Sync Today &amp; Last 7 Days</button>
+            <button class="btn btn-secondary btn-sync" data-days="30" type="button" data-i18n="btn_sync_30">Sync Last 30 Days</button>
+            <button class="btn btn-secondary btn-sync" data-days="90" type="button" data-i18n="btn_sync_90">Sync Last 90 Days (Initial)</button>
+          </div>
+
+          <label class="toggle-row">
+            <input type="checkbox" id="chk-auto-sync" />
+            <span data-i18n-html="autosync_label_html"><strong>Auto-Sync after race days</strong> — Check every 30 min for newly finished races, retrain model, and refresh next week's schedule automatically.</span>
+          </label>
+
+          <div id="sync-msg" class="alert hidden"></div>
+        </div>
+      </div>
+
+      <!-- Step 3: Load Real Upcoming Race Day -->
+      <div class="two-col">
+        <div class="card">
+          <div class="step-tag" data-i18n="step3_tag">STEP 3</div>
+          <h2 data-i18n="step3_title">Load Real Upcoming Race Day (All Races)</h2>
+          <p class="muted" data-i18n="step3_desc">Loads every scheduled race (R1–R12) for a real KRA race day into the Race Predictions tab using your trained model.</p>
+          <form id="kra-schedule-form" class="form-grid">
+            <div class="field">
+              <label for="sched-date-preset" data-i18n="label_upcoming_days">Upcoming KRA Race Days</label>
+              <select id="sched-date-preset"></select>
+            </div>
+            <div class="field">
+              <label for="sched-date" data-i18n="label_custom_date">Or Custom Date (YYYYMMDD)</label>
+              <input id="sched-date" type="text" placeholder="20261226" required />
+            </div>
+            <div class="field">
+              <label for="sched-meet" data-i18n="label_racecourse">Racecourse (경마장)</label>
+              <select id="sched-meet">
+                <option value="" data-i18n="opt_all_tracks">All Active Tracks</option>
+                <option value="1">1 — Seoul (서울)</option>
+                <option value="3">3 — Busan-Gyeongnam (부경)</option>
+                <option value="4">4 — Yeongcheon (영천)</option>
+                <option value="2">2 — Jeju (제주)</option>
+              </select>
+            </div>
+            <div class="field" style="justify-content: flex-end;">
+              <button type="submit" class="btn btn-primary" data-i18n="btn_load_day">Load Full Race Day</button>
+            </div>
+          </form>
+          <div id="sched-msg" class="alert hidden"></div>
+        </div>
+
+        <!-- Single Race Fetch / Historical CSV -->
+        <div class="card">
+          <h2 data-i18n="single_title">Single Race Fetch or Historical Results CSV</h2>
+          <p class="muted" data-i18n-html="single_desc">Fetch one specific KRA racecard, or bulk-import real past results from a CSV file (must include <code>ord</code> / <code>순위</code>).</p>
+          <form id="kra-fetch-form" class="form-grid">
+            <div class="field">
+              <label for="kra-meet" data-i18n="label_track">Track</label>
+              <select id="kra-meet">
+                <option value="1">Seoul (서울)</option>
+                <option value="3">Busan-Gyeongnam (부경)</option>
+                <option value="4">Yeongcheon (영천)</option>
+                <option value="2">Jeju (제주)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="kra-date" data-i18n="label_date">Date (YYYYMMDD)</label>
+              <input id="kra-date" type="text" value="20261226" required />
+            </div>
+            <div class="field">
+              <label for="kra-rcno" data-i18n="label_rcno">Race #</label>
+              <input id="kra-rcno" type="number" min="1" max="15" value="1" required />
+            </div>
+            <div class="field" style="justify-content: flex-end;">
+              <button type="submit" class="btn btn-outline" data-i18n="btn_fetch_single">Fetch Single Race</button>
+            </div>
+          </form>
+          <div id="kra-fetch-msg" class="alert hidden"></div>
+
+          <hr class="divider" />
+          <form id="history-csv-form" class="row-gap">
+            <input id="history-csv-file" type="file" accept=".csv" required />
+            <button type="submit" class="btn btn-secondary" data-i18n="btn_import_hist_csv">Import Historical Results CSV &amp; Train</button>
+          </form>
+          <div id="history-csv-msg" class="alert hidden"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: CSV UPLOAD & WHAT-IF -->
+    <section id="tab-upload" class="tab-panel">
+      <div class="two-col">
+        <div class="card">
+          <h2 data-i18n="csv_up_title">Upload Upcoming Racecard CSV</h2>
+          <p class="muted" data-i18n-html="csv_up_desc">Supports English or Korean headers (<code>chul_no/마번</code>, <code>hr_name/마명</code>, <code>rating/레이팅</code>, <code>wg_budam/부담중량</code>, <code>jk_name/기수</code>, <code>tr_name/조교사</code>, <code>win_odds/단승배당</code>).</p>
+          <form id="csv-upload-form" class="form-grid">
+            <div class="field full">
+              <label for="csv-file" data-i18n="label_csv_file">CSV File</label>
+              <input id="csv-file" type="file" accept=".csv" required />
+            </div>
+            <div class="field">
+              <label for="csv-meet" data-i18n="label_track">Track</label>
+              <select id="csv-meet">
+                <option value="1">Seoul (서울)</option>
+                <option value="3">Busan-Gyeongnam (부경)</option>
+                <option value="4">Yeongcheon (영천)</option>
+                <option value="2">Jeju (제주)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="csv-dist" data-i18n="label_dist">Distance (m)</label>
+              <input id="csv-dist" type="number" value="1400" step="100" />
+            </div>
+            <div class="field">
+              <label for="csv-cond" data-i18n="label_cond">Track Condition</label>
+              <select id="csv-cond">
+                <option value="건조">건조 (Fast/Dry)</option>
+                <option value="양호" selected>양호 (Good)</option>
+                <option value="다습">다습 (Moist)</option>
+                <option value="포화">포화 (Muddy)</option>
+                <option value="불량">불량 (Sloppy)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="csv-grade" data-i18n="label_grade">Grade</label>
+              <input id="csv-grade" type="text" value="국4등급" />
+            </div>
+            <div class="field full row-gap">
+              <button type="submit" class="btn btn-primary" data-i18n="btn_upload_pred">Upload &amp; Predict</button>
+              <a href="/api/template.csv" download="kra_race_template.csv" class="btn btn-secondary" data-i18n="btn_dl_tpl">Download CSV Template</a>
+            </div>
+          </form>
+          <div id="csv-msg" class="alert hidden"></div>
+        </div>
+
+        <div class="card">
+          <h2 data-i18n="whatif_title">What-If Race Simulator</h2>
+          <p class="muted" data-i18n="whatif_desc">Modify odds, weights, or ratings of the currently loaded race and re-run the model instantly.</p>
+          <div id="whatif-container" class="whatif-list"></div>
+          <div class="row-gap" style="margin-top: 12px;">
+            <button id="btn-run-whatif" class="btn btn-primary" data-i18n="btn_run_whatif">Run What-If Prediction</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: MODEL DIAGNOSTICS -->
+    <section id="tab-diagnostics" class="tab-panel">
+      <div class="kpi-grid" id="diag-kpis"></div>
+      <div class="card">
+        <h2 data-i18n="diag_fi_title">Top Feature Importances (Win Model — Permutation Importance)</h2>
+        <p class="muted" data-i18n="diag_fi_desc">Measured on held-out chronological validation races (last 20% of dates, zero data leakage).</p>
+        <div id="fi-chart" class="fi-chart"></div>
+      </div>
+      <div class="card">
+        <h2 data-i18n="diag_train_title">Training Dataset &amp; Architecture</h2>
+        <div id="training-summary" class="summary-grid"></div>
+      </div>
+    </section>
+
+    <footer class="footer" data-i18n="footer_text">
+      KRA RaceIQ • For analytics &amp; educational use. Predictions are probabilistic estimates and do not guarantee wagering outcomes.
+    </footer>
+  </div>
+
+  <script src="/static/app.js?v=4"></script>
+</body>
+</html>

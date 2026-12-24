@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: kra-raceiq
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: KRA_API_KEY
+        sync: false
+      - key: AUTO_SYNC_ON_START
+        value: "true"
+      - key: AUTO_SYNC_DEFAULT_ENABLED
+        value: "true"

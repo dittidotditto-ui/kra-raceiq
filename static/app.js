@@ -1,0 +1,948 @@
+let allRaces = [];
+let currentFilter = "all";
+let currentPrediction = null;
+let currentRacePayload = null;
+let lastStatusData = null;
+let currentLang = localStorage.getItem("kra_lang") || "en";
+
+const I18N = {
+  en: {
+    lang_btn: "🌐 한국어",
+    brand_sub: "한국마사회 경마 예측 시스템",
+    brand_desc: "ML Win & Top-3 Probability Engine • Seoul • Busan-Gyeongnam • Jeju • Yeongcheon",
+    btn_retrain: "Retrain Model",
+    btn_retraining: "Retraining...",
+    tab_predictions: "Race Predictions",
+    tab_kra: "Real KRA Data & Sync (data.go.kr)",
+    tab_upload: "CSV Upload & What-If",
+    tab_diagnostics: "Model Diagnostics",
+    demo_notice_html: "<strong>Demo Mode:</strong> Showing sample KRA races. Once you have your free <code>data.go.kr</code> API key, sync real KRA history and load live race days in one click.",
+    btn_connect_real: "Connect Real KRA Data",
+    track_all: "All Tracks",
+    track_seoul: "Seoul (서울)",
+    track_busan: "Busan-Gyeongnam (부경)",
+    track_yeongcheon: "Yeongcheon (영천)",
+    track_jeju: "Jeju (제주)",
+    label_select_race: "Select Race:",
+    table_title: "Runner Win & Top-3 Probabilities",
+    table_sub: "Sorted by predicted win probability. Positive EV (≥ 1.10) highlights potential value picks vs market odds.",
+    btn_whatif: "Edit / What-If Simulation",
+    th_rank: "Rank",
+    th_gate: "Gate",
+    th_horse: "Horse / Bloodline (마명·혈통)",
+    th_style: "Style (전개)",
+    th_train: "Train (훈련)",
+    th_jk: "Jockey / Trainer",
+    th_rating: "Rating",
+    th_wt: "Wt (부담)",
+    th_win: "Win % (단승)",
+    th_top3: "Top-3 % (연승)",
+    th_odds: "Fair / Mkt",
+    th_ev: "EV / Edge",
+    th_factors: "Key Factors",
+    exotic_quinella_title: 'Top Quinella <span class="ko-tag">복승 (1-2 Any Order)</span>',
+    exotic_exacta_title: 'Top Exacta <span class="ko-tag">쌍승 (1st → 2nd Exact)</span>',
+    exotic_trifecta_title: 'Top Trifecta Box <span class="ko-tag">삼복승 (Top 3 Any Order)</span>',
+    step1_tag: "STEP 1",
+    step1_title: "Connect data.go.kr Service Key",
+    step1_desc: "Save your KRA Open API key once locally. It powers both historical results (<code>API214_1</code>) and live racecards (<code>API26_2</code>).",
+    label_api_key: "data.go.kr Service Key",
+    ph_api_key: "Paste your Encoding or Decoding serviceKey...",
+    btn_save_key: "Save Key",
+    btn_test_key: "Test Connection",
+    setup_guide_html: "<strong>Quick Setup on data.go.kr (free):</strong><ol><li>Request access (활용신청) to <strong>한국마사회_경주성적표</strong> (<code>API214_1</code>) and <strong>한국마사회_출전표 상세정보</strong> (<code>API26_2</code>).</li><li>Copy your <em>일반 인증키</em> from <em>마이페이지 → 오픈API → 개발계정</em> and paste it above.</li><li>Wait ~10–30 min if the key was just issued, then click <strong>Test Connection</strong>.</li></ol>",
+    step2_tag: "STEP 2",
+    step2_title: "Sync Real Results & Auto-Update Model",
+    step2_desc: "Downloads finished KRA races into local SQLite and retrains the ML model. When today's races finish, sync to immediately update next week's predictions.",
+    btn_sync_7: "Sync Today & Last 7 Days",
+    btn_sync_30: "Sync Last 30 Days",
+    btn_sync_90: "Sync Last 90 Days (Initial)",
+    autosync_label_html: "<strong>Auto-Sync after race days</strong> — Check every 30 min for newly finished races, retrain model, and refresh next week's schedule automatically.",
+    step3_tag: "STEP 3",
+    step3_title: "Load Real Upcoming Race Day (All Races)",
+    step3_desc: "Loads every scheduled race (R1–R12) for a real KRA race day into the Race Predictions tab using your trained model.",
+    label_upcoming_days: "Upcoming KRA Race Days",
+    label_custom_date: "Or Custom Date (YYYYMMDD)",
+    label_racecourse: "Racecourse (경마장)",
+    opt_all_tracks: "All Active Tracks",
+    btn_load_day: "Load Full Race Day",
+    single_title: "Single Race Fetch or Historical Results CSV",
+    single_desc: "Fetch one specific KRA racecard, or bulk-import real past results from a CSV file (must include <code>ord</code> / <code>순위</code>).",
+    label_track: "Track",
+    label_date: "Date (YYYYMMDD)",
+    label_rcno: "Race #",
+    btn_fetch_single: "Fetch Single Race",
+    btn_import_hist_csv: "Import Historical Results CSV & Train",
+    csv_up_title: "Upload Upcoming Racecard CSV",
+    csv_up_desc: "Supports English or Korean headers (<code>chul_no/마번</code>, <code>hr_name/마명</code>, <code>rating/레이팅</code>, <code>wg_budam/부담중량</code>, <code>jk_name/기수</code>, <code>tr_name/조교사</code>, <code>win_odds/단승배당</code>).",
+    label_csv_file: "CSV File",
+    label_dist: "Distance (m)",
+    label_cond: "Track Condition",
+    label_grade: "Grade",
+    btn_upload_pred: "Upload & Predict",
+    btn_dl_tpl: "Download CSV Template",
+    whatif_title: "What-If Race Simulator",
+    whatif_desc: "Modify odds, weights, or ratings of the currently loaded race and re-run the model instantly.",
+    btn_run_whatif: "Run What-If Prediction",
+    diag_fi_title: "Top Feature Importances (Win Model — Permutation Importance)",
+    diag_fi_desc: "Measured on held-out chronological validation races (last 20% of dates, zero data leakage).",
+    diag_train_title: "Training Dataset & Architecture",
+    footer_text: "KRA RaceIQ • For analytics & educational use. Predictions are probabilistic estimates and do not guarantee wagering outcomes.",
+    // Dynamic strings
+    mode_demo: "DEMO DATA (Connect data.go.kr)",
+    mode_real: (n) => `REAL KRA DATA • ${n} races`,
+    key_saved: "(Key saved locally)",
+    key_unset: "(Not set yet)",
+    db_races: "Real KRA Races Stored",
+    db_range: "Real Data Range",
+    db_last_sync: "Last Sync",
+    db_none: "None yet",
+    db_never: "Never synced yet",
+    kpi_top1_win: "Top-1 Win Accuracy",
+    kpi_top1_win_sub: (n) => `Validated on ${n} held-out races`,
+    kpi_top1_place: "Top-1 Finish in Top 3",
+    kpi_top1_place_sub: "Model's #1 pick placing 1st–3rd",
+    kpi_top3_prec: "Top-3 Overlap Precision",
+    kpi_top3_prec_sub: "Avg overlap of predicted vs actual Top-3",
+    kpi_brier: "Win Brier / Log Loss",
+    kpi_brier_sub: (ll) => `Log Loss: ${ll} (lower is better)`,
+    sum_source: "Data Source",
+    sum_source_real: "Real KRA History (SQLite)",
+    sum_source_demo: "Synthetic Demo Dataset",
+    sum_arch: "Model Architecture",
+    sum_races: "Training Races",
+    sum_date: "Date Range",
+    sum_tracks: "Tracks Covered",
+    kpi_win_pick: "Model #1 Win Pick",
+    kpi_val_pick: "Best Value Pick (EV ≥ 1.10)",
+    kpi_no_edge: "No Clear Edge",
+    kpi_no_edge_sub: "Market odds aligned with model",
+    kpi_quinella: "Top Quinella (복승)",
+    kpi_trifecta: "Top Trifecta Box (삼복승)",
+    est_hit: "Est. Hit Prob",
+    fair_label: "Fair",
+    mkt_label: "Mkt",
+    runners_unit: "Runners",
+    wi_headers: ["Gate", "Horse", "Rating", "Wt(kg)", "Odds"],
+  },
+  ko: {
+    lang_btn: "🌐 English",
+    brand_sub: "한국마사회 경마 AI 예측 시스템",
+    brand_desc: "단승·연승 머신러닝 확률 예측 엔진 • 서울 • 부경 • 제주 • 영천",
+    btn_retrain: "모델 재학습",
+    btn_retraining: "재학습 중...",
+    tab_predictions: "경주 예측",
+    tab_kra: "실제 KRA 데이터 동기화 (공공데이터포털)",
+    tab_upload: "CSV 업로드 및 시뮬레이션",
+    tab_diagnostics: "모델 성능 분석",
+    demo_notice_html: "<strong>데모 모드:</strong> 현재 예시 경주가 표시되고 있습니다. <code>data.go.kr</code> 무료 인증키를 연결하면 실제 KRA 과거 성적 학습 및 실시간 출주표 예측으로 즉시 전환됩니다.",
+    btn_connect_real: "실제 KRA 데이터 연결",
+    track_all: "전체 경마장",
+    track_seoul: "서울",
+    track_busan: "부산·경남 (부경)",
+    track_yeongcheon: "영천",
+    track_jeju: "제주",
+    label_select_race: "경주 선택:",
+    table_title: "출주마 단승·연승(Top-3) 예측 확률",
+    table_sub: "예측 우승 확률 순으로 정렬됩니다. 기대값(EV ≥ 1.10)은 배당 대비 가치가 높은 추천마를 표시합니다.",
+    btn_whatif: "조건 수정 / 시뮬레이션",
+    th_rank: "예측순위",
+    th_gate: "게이트",
+    th_horse: "마명 / 말혈통 (부마)",
+    th_style: "전개 스타일",
+    th_train: "훈련상태",
+    th_jk: "기수 / 조교사",
+    th_rating: "레이팅",
+    th_wt: "부담중량",
+    th_win: "단승 확률 (%)",
+    th_top3: "연승(3위내) %",
+    th_odds: "적정 / 배당",
+    th_ev: "기대값 (EV)",
+    th_factors: "핵심 분석 요인",
+    exotic_quinella_title: '추천 복승 <span class="ko-tag">1·2위 순서 무관</span>',
+    exotic_exacta_title: '추천 쌍승 <span class="ko-tag">1위 → 2위 순서 적중</span>',
+    exotic_trifecta_title: '추천 삼복승 <span class="ko-tag">1·2·3위 순서 무관</span>',
+    step1_tag: "1단계",
+    step1_title: "공공데이터포털(data.go.kr) 인증키 연결",
+    step1_desc: "KRA 오픈 API 인증키를 한 번만 저장하면 과거 경주성적표(<code>API214_1</code>)와 실시간 출전표(<code>API26_2</code>)를 모두 불러올 수 있습니다.",
+    label_api_key: "data.go.kr 일반 인증키",
+    ph_api_key: "인코딩 또는 디코딩 인증키를 붙여넣으세요...",
+    btn_save_key: "인증키 저장",
+    btn_test_key: "연결 테스트",
+    setup_guide_html: "<strong>공공데이터포털(data.go.kr) 무료 발급 안내:</strong><ol><li><strong>한국마사회_경주성적표</strong>(<code>API214_1</code>)와 <strong>한국마사회_출전표 상세정보</strong>(<code>API26_2</code>)를 검색해 <strong>활용신청</strong>하세요 (자동 승인).</li><li><em>마이페이지 → 오픈API → 개발계정</em>에서 <em>일반 인증키</em>를 복사해 위에 붙여넣으세요.</li><li>신규 발급 키는 10~30분 후 활성화됩니다. 이후 <strong>연결 테스트</strong>를 눌러 확인하세요.</li></ol>",
+    step2_tag: "2단계",
+    step2_title: "실제 경주 결과 동기화 및 자동 재학습",
+    step2_desc: "종료된 KRA 경주 성적을 로컬 DB(SQLite)에 누적 저장하고 모델을 재학습합니다. 오늘 경주가 끝나면 동기화하여 다음 주 경주 예측에 즉시 반영하세요.",
+    btn_sync_7: "오늘 및 최근 7일 동기화",
+    btn_sync_30: "최근 30일 동기화",
+    btn_sync_90: "최근 90일 동기화 (초기 설정 추천)",
+    autosync_label_html: "<strong>경주일 자동 동기화</strong> — 30분마다 새로 종료된 경주 결과를 자동 확인하여 DB 업데이트, 모델 재학습 및 다음 주 경주 예측을 최신화합니다.",
+    step3_tag: "3단계",
+    step3_title: "실제 예정 경주 전체 불러오기 (1R~12R)",
+    step3_desc: "실제 KRA 경주일의 모든 경주를 한 번에 불러와 학습된 모델로 즉시 예측합니다.",
+    label_upcoming_days: "예정된 KRA 경주일",
+    label_custom_date: "또는 직접 날짜 입력 (YYYYMMDD)",
+    label_racecourse: "경마장 선택",
+    opt_all_tracks: "전체 운영 경마장",
+    btn_load_day: "해당 경주일 전체 불러오기",
+    single_title: "단일 경주 조회 또는 과거 성적 CSV 일괄 학습",
+    single_desc: "특정 경주 1개만 조회하거나, 순위(<code>ord</code>/<code>순위</code>)가 포함된 과거 성적 CSV를 업로드해 실제 데이터로 학습할 수 있습니다.",
+    label_track: "경마장",
+    label_date: "경주일자 (YYYYMMDD)",
+    label_rcno: "경주번호",
+    btn_fetch_single: "단일 경주 불러오기",
+    btn_import_hist_csv: "과거 성적 CSV 가져오기 및 학습",
+    csv_up_title: "출전표 CSV 업로드 예측",
+    csv_up_desc: "한글·영문 헤더 모두 지원합니다 (<code>마번/chul_no</code>, <code>마명/hr_name</code>, <code>레이팅/rating</code>, <code>부담중량/wg_budam</code>, <code>기수/jk_name</code>, <code>조교사/tr_name</code>, <code>단승배당/win_odds</code>).",
+    label_csv_file: "CSV 파일 선택",
+    label_dist: "경주 거리 (m)",
+    label_cond: "주로 상태",
+    label_grade: "경주 등급",
+    btn_upload_pred: "업로드 및 예측 실행",
+    btn_dl_tpl: "CSV 템플릿 다운로드",
+    whatif_title: "가상 조건 시뮬레이터 (What-If)",
+    whatif_desc: "현재 선택된 경주의 배당률, 부담중량, 레이팅 등을 직접 수정하고 예측 확률 변화를 실시간으로 확인하세요.",
+    btn_run_whatif: "수정 조건으로 재예측",
+    diag_fi_title: "주요 예측 변수 중요도 (단승 모델 — 순열 중요도)",
+    diag_fi_desc: "미래 데이터 누수 없이 최근 20% 기간의 검증 경주에서 측정한 변수 중요도입니다.",
+    diag_train_title: "학습 데이터셋 및 모델 구조",
+    footer_text: "KRA RaceIQ • 데이터 분석 및 학습 참고용 시스템입니다. 모든 예측은 확률적 추정치이며 실제 베팅 결과를 보장하지 않습니다.",
+    // Dynamic strings
+    mode_demo: "데모 데이터 (data.go.kr 연결 필요)",
+    mode_real: (n) => `실제 KRA 데이터 • ${n}개 경주`,
+    key_saved: "(인증키 저장됨)",
+    key_unset: "(미등록)",
+    db_races: "저장된 실제 KRA 경주",
+    db_range: "실제 데이터 기간",
+    db_last_sync: "최근 동기화",
+    db_none: "없음",
+    db_never: "동기화 기록 없음",
+    kpi_top1_win: "1순위 단승 적중률",
+    kpi_top1_win_sub: (n) => `검증 경주 ${n}개 기준`,
+    kpi_top1_place: "1순위 연승(3위내) 적중률",
+    kpi_top1_place_sub: "모델 1순위 마필의 1~3위 입상 비율",
+    kpi_top3_prec: "Top-3 예측 일치율",
+    kpi_top3_prec_sub: "예측 상위 3두와 실제 1~3위 평균 일치율",
+    kpi_brier: "단승 브라이어 / 로그손실",
+    kpi_brier_sub: (ll) => `로그 손실: ${ll} (낮을수록 정확)`,
+    sum_source: "데이터 출처",
+    sum_source_real: "실제 KRA 과거 성적 (SQLite)",
+    sum_source_demo: "가상 데모 데이터셋",
+    sum_arch: "모델 아키텍처",
+    sum_races: "학습 경주 수",
+    sum_date: "학습 기간",
+    sum_tracks: "포함 경마장",
+    kpi_win_pick: "모델 1순위 우승 예상마",
+    kpi_val_pick: "최고 기대값 추천마 (EV ≥ 1.10)",
+    kpi_no_edge: "뚜렷한 저평가마 없음",
+    kpi_no_edge_sub: "시장 배당과 모델 확률이 유사함",
+    kpi_quinella: "최상위 복승 조합",
+    kpi_trifecta: "최상위 삼복승 조합",
+    est_hit: "예상 적중률",
+    fair_label: "적정",
+    mkt_label: "배당",
+    runners_unit: "두 출전",
+    wi_headers: ["게이트", "마명", "레이팅", "부담(kg)", "배당"],
+  },
+};
+
+const TRACK_CHAR_KO = {
+  1: "직선 400m • 급한 코너 • 선행/선입 및 안쪽 게이트 유리",
+  2: "직선 320m • 소형 주로 • 초반 스피드(선행) 및 부담중량 영향 큼",
+  3: "직선 500m 장거리 • 깊은 모래 • 추입/선입 막판 탄력 강세",
+  4: "직선 450m • 완만한 광폭 코너 • 균형 전개, 선입마 유리",
+};
+
+function t(key) {
+  return I18N[currentLang][key] ?? I18N.en[key] ?? key;
+}
+
+function translateFactor(tag) {
+  if (currentLang !== "ko") return tag;
+  return tag
+    .replace("Lone Speed (단독선행)", "단독 선행 유리")
+    .replace("Pace Fits Closer (추입유리)", "하이페이스 추입 유리")
+    .replace("Track Fit", "주로 적성")
+    .replace("Wet Speed", "함수율 선행 유리")
+    .replace("Sharp Training", "훈련 상태 우수")
+    .replace("Strong Bloodline (혈통)", "우수 혈통(부마)")
+    .replace("Top Rating", "최상위 레이팅")
+    .replace("Hot Form", "최근 성적 우수")
+    .replace("Top Jockey", "상위 기수")
+    .replace("Distance Fit (거리적성)", "거리 적성 우수")
+    .replace("Inside Gate Edge", "안쪽 게이트 이점")
+    .replace("Balanced Profile", "균형 잡힌 전력")
+    .replace("d off", "일 휴양");
+}
+
+function applyStaticTranslations() {
+  document.documentElement.lang = currentLang;
+  document.getElementById("btn-lang-toggle").textContent = t("lang_btn");
+
+  document.querySelectorAll("[data-i18n]").forEach((el) => {
+    const key = el.getAttribute("data-i18n");
+    const val = t(key);
+    if (typeof val === "string") el.textContent = val;
+  });
+  document.querySelectorAll("[data-i18n-html]").forEach((el) => {
+    const key = el.getAttribute("data-i18n-html");
+    const val = t(key);
+    if (typeof val === "string") el.innerHTML = val;
+  });
+  document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
+    const key = el.getAttribute("data-i18n-placeholder");
+    const val = t(key);
+    if (typeof val === "string") el.setAttribute("placeholder", val);
+  });
+
+  if (lastStatusData) renderStatus(lastStatusData);
+  if (allRaces.length > 0) populateRaceSelect(false);
+  if (currentPrediction) renderPrediction(currentPrediction);
+}
+
+async function fetchJSON(url, options = {}) {
+  const res = await fetch(url, options);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.detail || `Request failed (${res.status})`);
+  }
+  return data;
+}
+
+function showMsg(elId, text, isSuccess = false) {
+  const el = document.getElementById(elId);
+  el.textContent = text;
+  el.className = isSuccess ? "alert success" : "alert";
+}
+
+function hideMsg(elId) {
+  document.getElementById(elId).className = "alert hidden";
+}
+
+function switchTab(tabId) {
+  document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tabId));
+  document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tabId}`));
+}
+
+function renderStatus(statusData) {
+  lastStatusData = statusData;
+  const m = statusData.metrics;
+  const s = statusData.training_summary;
+  const hs = statusData.history_stats || { total_races: 0, total_entries: 0 };
+  const isReal = s.data_source === "real";
+
+  const modePill = document.getElementById("data-mode-pill");
+  if (isReal) {
+    modePill.textContent = t("mode_real")(hs.total_races);
+    modePill.className = "status-pill";
+  } else {
+    modePill.textContent = t("mode_demo");
+    modePill.className = "status-pill warn";
+  }
+
+  document.getElementById("demo-notice").classList.toggle(
+    "hidden",
+    isReal && statusData.active_race_mode === "live"
+  );
+
+  document.getElementById("model-status-pill").textContent =
+    currentLang === "ko"
+      ? `단승 ${m.top1_win_accuracy}% | 연승 ${m.top1_place_accuracy}%`
+      : `Win ${m.top1_win_accuracy}% | Place ${m.top1_place_accuracy}%`;
+
+  const keyBadge = document.getElementById("key-saved-badge");
+  if (keyBadge) {
+    keyBadge.textContent = statusData.has_saved_kra_key ? t("key_saved") : t("key_unset");
+    keyBadge.style.color = statusData.has_saved_kra_key ? "#4ade80" : "#fbbf24";
+  }
+
+  const autoChk = document.getElementById("chk-auto-sync");
+  if (autoChk) autoChk.checked = Boolean(statusData.auto_sync_enabled);
+
+  const dbBox = document.getElementById("db-stats-box");
+  if (dbBox) {
+    const lastSyncText = hs.last_sync
+      ? `${hs.last_sync.synced_at} (+${hs.last_sync.races_added})`
+      : t("db_never");
+    dbBox.innerHTML = `
+      <div class="summary-item">
+        <div class="kpi-label">${t("db_races")}</div>
+        <strong>${hs.total_races} (${hs.total_entries})</strong>
+      </div>
+      <div class="summary-item">
+        <div class="kpi-label">${t("db_range")}</div>
+        <strong>${hs.min_date && hs.max_date ? `${hs.min_date} ~ ${hs.max_date}` : t("db_none")}</strong>
+      </div>
+      <div class="summary-item">
+        <div class="kpi-label">${t("db_last_sync")}</div>
+        <strong>${lastSyncText}</strong>
+      </div>
+    `;
+  }
+
+  if (statusData.upcoming_kra_dates && statusData.upcoming_kra_dates.length > 0) {
+    const presetSel = document.getElementById("sched-date-preset");
+    const prevVal = presetSel.value;
+    presetSel.innerHTML = statusData.upcoming_kra_dates
+      .map((d) => `<option value="${d.rc_date}">${d.label} — ${d.tracks.join(" / ")}</option>`)
+      .join("");
+    if (prevVal) presetSel.value = prevVal;
+    const firstDate = statusData.upcoming_kra_dates[0].rc_date;
+    if (!document.getElementById("sched-date").value) {
+      document.getElementById("sched-date").value = firstDate;
+    }
+    document.getElementById("kra-date").value = firstDate;
+  }
+
+  document.getElementById("diag-kpis").innerHTML = `
+    <div class="kpi-card">
+      <div class="kpi-label">${t("kpi_top1_win")}</div>
+      <div class="kpi-value" style="color:#4ade80">${m.top1_win_accuracy}%</div>
+      <div class="kpi-sub">${t("kpi_top1_win_sub")(m.val_races)}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">${t("kpi_top1_place")}</div>
+      <div class="kpi-value" style="color:#60a5fa">${m.top1_place_accuracy}%</div>
+      <div class="kpi-sub">${t("kpi_top1_place_sub")}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">${t("kpi_top3_prec")}</div>
+      <div class="kpi-value">${m.top3_precision}%</div>
+      <div class="kpi-sub">${t("kpi_top3_prec_sub")}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">${t("kpi_brier")}</div>
+      <div class="kpi-value">${m.win_brier_score}</div>
+      <div class="kpi-sub">${t("kpi_brier_sub")(m.win_log_loss)}</div>
+    </div>
+  `;
+
+  const maxImp = Math.max(...statusData.feature_importances.map((f) => f.importance), 1);
+  document.getElementById("fi-chart").innerHTML = statusData.feature_importances
+    .map(
+      (f) => `
+      <div class="fi-row">
+        <div>${f.label}</div>
+        <div class="bar-bg" style="height:10px;margin:0">
+          <div class="bar-fill" style="width:${(f.importance / maxImp) * 100}%"></div>
+        </div>
+        <div style="text-align:right;font-weight:700">${f.importance}%</div>
+      </div>`
+    )
+    .join("");
+
+  document.getElementById("training-summary").innerHTML = `
+    <div class="summary-item"><div class="kpi-label">${t("sum_source")}</div><strong>${isReal ? t("sum_source_real") : t("sum_source_demo")}</strong></div>
+    <div class="summary-item"><div class="kpi-label">${t("sum_arch")}</div><strong>${s.model_type}</strong></div>
+    <div class="summary-item"><div class="kpi-label">${t("sum_races")}</div><strong>${s.total_races} (${s.total_entries})</strong></div>
+    <div class="summary-item"><div class="kpi-label">${t("sum_date")}</div><strong>${s.date_range}</strong></div>
+    <div class="summary-item"><div class="kpi-label">${t("sum_tracks")}</div><strong>${s.tracks_covered.join(" • ")}</strong></div>
+  `;
+}
+
+function populateRaceSelect(autoLoad = true) {
+  const select = document.getElementById("race-select");
+  const prevId = select.value;
+  const filtered = currentFilter === "all"
+    ? allRaces
+    : allRaces.filter((r) => String(r.meet) === String(currentFilter));
+
+  select.innerHTML = filtered
+    .map((r) => {
+      const label = currentLang === "ko"
+        ? `${r.track_ko} ${r.rc_no}경주 • ${r.rc_dist}m (${r.dist_cat_ko || ""}) • ${r.grade} (${r.track_cond})`
+        : `${r.track_en} (${r.track_ko}) R${r.rc_no} • ${r.rc_dist}m • ${r.grade} (${r.track_cond})`;
+      return `<option value="${r.race_id}">${label}</option>`;
+    })
+    .join("");
+
+  if (prevId && filtered.some((r) => r.race_id === prevId)) {
+    select.value = prevId;
+  } else if (autoLoad && filtered.length > 0) {
+    loadRacePrediction(filtered[0].race_id);
+  }
+}
+
+async function loadRacePrediction(raceId) {
+  const data = await fetchJSON(`/api/races/${encodeURIComponent(raceId)}/predict`);
+  renderPrediction(data);
+}
+
+function renderPrediction(data) {
+  currentPrediction = data;
+  const race = data.race;
+  const top = data.top_pick;
+  const bestVal = data.value_picks[0];
+
+  currentRacePayload = {
+    race_id: race.race_id,
+    rc_date: race.rc_date,
+    meet: race.meet,
+    rc_no: race.rc_no,
+    rc_dist: race.rc_dist,
+    grade: race.grade,
+    weather: race.weather || "맑음",
+    track_cond: race.track_cond,
+    moisture_pct: race.moisture_pct ?? 7,
+    entries: data.predictions.map((p) => ({
+      chul_no: p.chul_no,
+      hr_no: p.hr_no,
+      hr_name: p.hr_name,
+      sire_name: p.sire_name === "-" ? "" : p.sire_name,
+      running_style: p.running_style,
+      training_score: p.training_score,
+      age: p.age,
+      sex: p.sex,
+      rating: p.rating,
+      wg_budam: p.wg_budam,
+      wg_hr: p.wg_hr,
+      wg_diff: p.wg_diff,
+      jk_name: p.jk_name,
+      tr_name: p.tr_name,
+      win_odds: p.win_odds,
+    })),
+  };
+  renderWhatIfEditor();
+
+  const pace = race.pace_summary || { n_front: 0, n_stalker: 0, n_closer: 0, pace_label: "" };
+  const trackCharText = currentLang === "ko"
+    ? (TRACK_CHAR_KO[race.meet] || race.track_characteristics)
+    : race.track_characteristics;
+
+  const raceHeading = currentLang === "ko"
+    ? `${race.track_ko} 경마장 — 제 ${race.rc_no}경주`
+    : `${race.track_en} (${race.track_ko}) — Race ${race.rc_no}`;
+
+  const raceSub = currentLang === "ko"
+    ? `경주일자: ${race.rc_date} • 출처: ${race.source === "demo" ? "데모" : race.source.toUpperCase()}`
+    : `Date: ${race.rc_date} • Source: ${race.source.toUpperCase()}`;
+
+  const weatherIcons = { "맑음": "☀️", "흐림": "☁️", "비": "🌧️", "눈": "❄️" };
+  const wIcon = weatherIcons[race.weather] || "🌤️";
+  const weatherChip = currentLang === "ko"
+    ? `${wIcon} 날씨: ${race.weather}`
+    : `${wIcon} Weather: ${race.weather_en} (${race.weather})`;
+  const trackChip = currentLang === "ko"
+    ? `💧 주로: ${race.track_cond} • 함수율 ${race.moisture_pct}%`
+    : `💧 Track: ${race.track_cond_en} (${race.track_cond}) • Moisture ${race.moisture_pct}%`;
+
+  document.getElementById("race-banner").innerHTML = `
+    <div>
+      <div class="race-title">${raceHeading}</div>
+      <div class="muted">${raceSub}</div>
+    </div>
+    <div class="race-meta">
+      <span class="meta-chip">${race.rc_dist}m • ${race.dist_cat_ko}${currentLang === "en" ? ` (${race.dist_cat_en})` : ""}</span>
+      <span class="meta-chip">${race.grade || "Open"}</span>
+      <span class="meta-chip">${weatherChip}</span>
+      <span class="meta-chip">${trackChip}</span>
+      <span class="meta-chip">${race.n_runners} ${t("runners_unit")}</span>
+    </div>
+    <div class="track-char-line">
+      <span><strong>${currentLang === "ko" ? "주로 특성:" : "Track Characteristics:"}</strong> ${trackCharText}</span>
+      <span><strong>${currentLang === "ko" ? "전개 분석:" : "Pace Analysis:"}</strong> ${pace.pace_label} (선행 ${pace.n_front} • 선입 ${pace.n_stalker} • 추입 ${pace.n_closer})</span>
+    </div>
+  `;
+
+  document.getElementById("kpi-grid").innerHTML = `
+    <div class="kpi-card">
+      <div class="kpi-label">${t("kpi_win_pick")}</div>
+      <div class="kpi-value" style="color:#4ade80">#${top.chul_no} ${top.hr_name}</div>
+      <div class="kpi-sub">${currentLang === "ko" ? `단승 ${top.win_pct}% • 연승 ${top.top3_pct}% • 적정 ${top.fair_odds}배` : `Win ${top.win_pct}% • Top-3 ${top.top3_pct}% • Fair ${top.fair_odds}x`}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">${t("kpi_val_pick")}</div>
+      <div class="kpi-value" style="color:#fbbf24">${bestVal ? `#${bestVal.chul_no} ${bestVal.hr_name}` : t("kpi_no_edge")}</div>
+      <div class="kpi-sub">${bestVal ? `EV ${bestVal.ev} • ${t("mkt_label")} ${bestVal.win_odds}x • Kelly ${bestVal.kelly_pct}%` : t("kpi_no_edge_sub")}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">${t("kpi_quinella")}</div>
+      <div class="kpi-value" style="color:#60a5fa">${data.exotics.quinella[0]?.combo || "-"}</div>
+      <div class="kpi-sub">${data.exotics.quinella[0]?.horses || ""} (${data.exotics.quinella[0]?.prob || 0}%)</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">${t("kpi_trifecta")}</div>
+      <div class="kpi-value">${data.exotics.trifecta[0]?.combo || "-"}</div>
+      <div class="kpi-sub">${t("est_hit")}: ${data.exotics.trifecta[0]?.prob || 0}%</div>
+    </div>
+  `;
+
+  const tbody = document.getElementById("pred-tbody");
+  tbody.innerHTML = data.predictions
+    .map((p) => {
+      let evHtml = `<span class="ev-badge ev-neg">N/A</span>`;
+      if (p.ev !== null) {
+        const cls = p.is_value ? "ev-pos" : p.ev >= 0.95 ? "ev-mid" : "ev-neg";
+        const edgeSign = p.edge_pct >= 0 ? "+" : "";
+        evHtml = `<span class="ev-badge ${cls}">EV ${p.ev.toFixed(2)} (${edgeSign}${p.edge_pct}%)</span>`;
+      }
+      const factorsHtml = p.factors
+        .map((f) => `<span class="factor-chip">${translateFactor(f)}</span>`)
+        .join("");
+      const styleCls = p.running_style === "선행" ? "style-front" : p.running_style === "추입" ? "style-closer" : "style-stalker";
+      const layoffHtml = p.is_layoff_horse
+        ? `<span class="layoff-badge">휴양마 ${p.days_since_last_race}${currentLang === "ko" ? "일" : "d"}</span>`
+        : "";
+      const ageStr = currentLang === "ko" ? `${p.age}세` : `${p.age}y`;
+      return `
+        <tr class="${p.pred_rank === 1 ? "top-pick-row" : ""}">
+          <td><span class="rank-badge ${p.pred_rank === 1 ? "rank-1" : ""}">#${p.pred_rank}</span></td>
+          <td><span class="gate-badge">${p.chul_no}</span></td>
+          <td>
+            <strong>${p.hr_name}</strong>${layoffHtml}
+            <div class="muted" style="font-size:11px">부마: ${p.sire_name} • ${ageStr} ${p.sex} • ${p.wg_hr}kg (${p.wg_diff >= 0 ? "+" : ""}${p.wg_diff})</div>
+          </td>
+          <td><span class="style-badge ${styleCls}">${p.running_style}</span></td>
+          <td><strong>${p.training_score}</strong></td>
+          <td>
+            <div>${p.jk_name} <span class="muted">(${p.jk_win_rate}%)</span></div>
+            <div class="muted" style="font-size:11px">${p.tr_name} (${p.tr_win_rate}%)</div>
+          </td>
+          <td>${p.rating}</td>
+          <td>${p.wg_budam}kg</td>
+          <td class="bar-cell">
+            <strong>${p.win_pct}%</strong>
+            <div class="bar-bg"><div class="bar-fill" style="width:${Math.min(p.win_pct * 2.2, 100)}%"></div></div>
+          </td>
+          <td class="bar-cell">
+            <strong>${p.top3_pct}%</strong>
+            <div class="bar-bg"><div class="bar-fill green" style="width:${Math.min(p.top3_pct, 100)}%"></div></div>
+          </td>
+          <td>
+            <div>${t("fair_label")} <strong>${p.fair_odds}x</strong></div>
+            <div class="muted" style="font-size:11px">${t("mkt_label")} ${p.win_odds ? `${p.win_odds}x` : "-"}</div>
+          </td>
+          <td>${evHtml}</td>
+          <td>${factorsHtml}</td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  const renderExotic = (elId, items) => {
+    document.getElementById(elId).innerHTML = items
+      .map(
+        (it) => `
+        <div class="exotic-item">
+          <div>
+            <div class="exotic-combo">${it.combo}</div>
+            <div class="exotic-horses">${it.horses}</div>
+          </div>
+          <div class="exotic-prob">
+            <div>${it.prob}%</div>
+            <div class="muted" style="font-size:11px">${t("fair_label")} ${it.fair_odds}x</div>
+          </div>
+        </div>`
+      )
+      .join("");
+  };
+  renderExotic("exotic-quinella", data.exotics.quinella);
+  renderExotic("exotic-exacta", data.exotics.exacta);
+  renderExotic("exotic-trifecta", data.exotics.trifecta);
+}
+
+function renderWhatIfEditor() {
+  if (!currentRacePayload) return;
+  const sorted = [...currentRacePayload.entries].sort((a, b) => a.chul_no - b.chul_no);
+  const h = t("wi_headers");
+  const header = `
+    <div class="whatif-row" style="font-weight:700;color:var(--muted)">
+      <div>${h[0]}</div><div>${h[1]}</div><div>${h[2]}</div><div>${h[3]}</div><div>${h[4]}</div>
+    </div>`;
+  const rows = sorted
+    .map(
+      (r, idx) => `
+      <div class="whatif-row" data-idx="${idx}">
+        <span class="gate-badge">${r.chul_no}</span>
+        <div><strong>${r.hr_name}</strong> <span class="muted">${r.jk_name}</span></div>
+        <input type="number" class="wi-rating" value="${r.rating}" />
+        <input type="number" step="0.5" class="wi-budam" value="${r.wg_budam}" />
+        <input type="number" step="0.1" class="wi-odds" value="${r.win_odds ?? ""}" placeholder="-" />
+      </div>`
+    )
+    .join("");
+  document.getElementById("whatif-container").innerHTML = header + rows;
+}
+
+async function refreshAll() {
+  const [statusData, racesData] = await Promise.all([
+    fetchJSON("/api/status"),
+    fetchJSON("/api/races"),
+  ]);
+  renderStatus(statusData);
+  allRaces = racesData.races;
+  populateRaceSelect(true);
+}
+
+async function init() {
+  document.getElementById("btn-lang-toggle").addEventListener("click", () => {
+    currentLang = currentLang === "en" ? "ko" : "en";
+    localStorage.setItem("kra_lang", currentLang);
+    applyStaticTranslations();
+  });
+
+  document.querySelectorAll(".tab").forEach((btn) =>
+    btn.addEventListener("click", () => switchTab(btn.dataset.tab))
+  );
+
+  document.getElementById("btn-go-kra").addEventListener("click", () => switchTab("kra-api"));
+  document.getElementById("btn-edit-race").addEventListener("click", () => switchTab("upload"));
+
+  document.querySelectorAll("#track-filter .pill").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#track-filter .pill").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      currentFilter = btn.dataset.meet;
+      populateRaceSelect(true);
+    })
+  );
+
+  document.getElementById("race-select").addEventListener("change", (e) => {
+    loadRacePrediction(e.target.value);
+  });
+
+  document.getElementById("sched-date-preset").addEventListener("change", (e) => {
+    document.getElementById("sched-date").value = e.target.value;
+  });
+
+  document.getElementById("btn-save-key").addEventListener("click", async () => {
+    hideMsg("key-msg");
+    const key = document.getElementById("kra-key").value.trim();
+    try {
+      await fetchJSON("/api/config/key", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ service_key: key }),
+      });
+      showMsg(
+        "key-msg",
+        currentLang === "ko"
+          ? "인증키가 로컬에 저장되었습니다. 이제 연결 테스트 또는 데이터 동기화를 진행하세요."
+          : "API key saved locally! You can now test or sync real KRA data.",
+        true
+      );
+      const statusData = await fetchJSON("/api/status");
+      renderStatus(statusData);
+    } catch (err) {
+      showMsg("key-msg", err.message);
+    }
+  });
+
+  document.getElementById("btn-test-key").addEventListener("click", async () => {
+    hideMsg("key-msg");
+    const key = document.getElementById("kra-key").value.trim();
+    try {
+      const res = await fetchJSON("/api/kra/test-key", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ service_key: key }),
+      });
+      showMsg(
+        "key-msg",
+        currentLang === "ko"
+          ? `연결 성공! KRA API에서 총 ${res.total_records_available.toLocaleString()}건의 과거 성적 데이터가 확인되었습니다.`
+          : `Connection OK! KRA API returned ${res.total_records_available.toLocaleString()} historical records available.`,
+        true
+      );
+      const statusData = await fetchJSON("/api/status");
+      renderStatus(statusData);
+    } catch (err) {
+      showMsg("key-msg", err.message);
+    }
+  });
+
+  document.getElementById("chk-auto-sync").addEventListener("change", async (e) => {
+    try {
+      await fetchJSON("/api/config/auto-sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: e.target.checked }),
+      });
+      showMsg(
+        "sync-msg",
+        e.target.checked
+          ? (currentLang === "ko"
+              ? "자동 동기화가 켜졌습니다. 30분마다 종료된 경주를 확인해 자동 재학습합니다."
+              : "Auto-Sync enabled: checking every 30 min for newly finished races and retraining automatically.")
+          : (currentLang === "ko" ? "자동 동기화가 해제되었습니다." : "Auto-Sync disabled."),
+        true
+      );
+    } catch (err) {
+      showMsg("sync-msg", err.message);
+    }
+  });
+
+  document.querySelectorAll(".btn-sync").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      hideMsg("sync-msg");
+      const days = Number(btn.dataset.days);
+      const origText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = currentLang === "ko" ? "동기화 중..." : "Syncing KRA...";
+      try {
+        const res = await fetchJSON("/api/kra/sync-and-retrain", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            service_key: document.getElementById("kra-key").value.trim(),
+            days_back: days,
+          }),
+        });
+        showMsg(
+          "sync-msg",
+          currentLang === "ko"
+            ? `실제 경주 ${res.races_synced}건(${res.rows_synced}두) 동기화 완료! ${res.retrained_on_real_data ? "실제 데이터로 모델 재학습 완료!" : ""}`
+            : `Synced ${res.races_synced} real races (${res.rows_synced} runners). ${res.retrained_on_real_data ? "Model retrained on 100% REAL KRA data!" : ""}`,
+          true
+        );
+        await refreshAll();
+      } catch (err) {
+        showMsg("sync-msg", err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = origText;
+      }
+    })
+  );
+
+  document.getElementById("kra-schedule-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    hideMsg("sched-msg");
+    const meetVal = document.getElementById("sched-meet").value;
+    try {
+      const res = await fetchJSON("/api/kra/load-schedule", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          service_key: document.getElementById("kra-key").value.trim(),
+          rc_date: document.getElementById("sched-date").value.trim(),
+          meet: meetVal ? Number(meetVal) : null,
+        }),
+      });
+      allRaces = res.races;
+      currentFilter = "all";
+      document.querySelectorAll("#track-filter .pill").forEach((b) => b.classList.toggle("active", b.dataset.meet === "all"));
+      populateRaceSelect(true);
+      showMsg(
+        "sched-msg",
+        currentLang === "ko"
+          ? `실제 경주 ${res.count}건을 불러왔습니다! 예측 화면으로 이동합니다.`
+          : `Loaded ${res.count} real KRA races! Switching to predictions...`,
+        true
+      );
+      const statusData = await fetchJSON("/api/status");
+      renderStatus(statusData);
+      switchTab("predictions");
+    } catch (err) {
+      showMsg("sched-msg", err.message);
+    }
+  });
+
+  document.getElementById("kra-fetch-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    hideMsg("kra-fetch-msg");
+    try {
+      const payload = {
+        service_key: document.getElementById("kra-key").value.trim(),
+        meet: Number(document.getElementById("kra-meet").value),
+        rc_date: document.getElementById("kra-date").value.trim(),
+        rc_no: Number(document.getElementById("kra-rcno").value),
+      };
+      const data = await fetchJSON("/api/kra/fetch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      renderPrediction(data);
+      switchTab("predictions");
+    } catch (err) {
+      showMsg("kra-fetch-msg", err.message);
+    }
+  });
+
+  document.getElementById("history-csv-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    hideMsg("history-csv-msg");
+    const fileInput = document.getElementById("history-csv-file");
+    if (!fileInput.files.length) return;
+    const fd = new FormData();
+    fd.append("file", fileInput.files[0]);
+    try {
+      const res = await fetchJSON("/api/history/upload-csv", { method: "POST", body: fd });
+      showMsg(
+        "history-csv-msg",
+        currentLang === "ko"
+          ? `과거 성적 ${res.races_saved}개 경주(${res.rows_saved}두)를 저장했습니다. ${res.retrained_on_real_data ? "실제 데이터로 재학습 완료!" : ""}`
+          : `Imported ${res.races_saved} real historical races (${res.rows_saved} runners). ${res.retrained_on_real_data ? "Model retrained on real data!" : ""}`,
+        true
+      );
+      await refreshAll();
+    } catch (err) {
+      showMsg("history-csv-msg", err.message);
+    }
+  });
+
+  document.getElementById("btn-retrain").addEventListener("click", async () => {
+    const btn = document.getElementById("btn-retrain");
+    btn.disabled = true;
+    btn.textContent = t("btn_retraining");
+    try {
+      await fetchJSON("/api/retrain", { method: "POST" });
+      await refreshAll();
+    } catch (err) {
+      alert("Retrain failed: " + err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = t("btn_retrain");
+    }
+  });
+
+  document.getElementById("csv-upload-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    hideMsg("csv-msg");
+    const fileInput = document.getElementById("csv-file");
+    if (!fileInput.files.length) return;
+    const fd = new FormData();
+    fd.append("file", fileInput.files[0]);
+    fd.append("meet", document.getElementById("csv-meet").value);
+    fd.append("rc_dist", document.getElementById("csv-dist").value);
+    fd.append("track_cond", document.getElementById("csv-cond").value);
+    fd.append("grade", document.getElementById("csv-grade").value);
+    try {
+      const data = await fetchJSON("/api/upload-csv", { method: "POST", body: fd });
+      renderPrediction(data);
+      switchTab("predictions");
+    } catch (err) {
+      showMsg("csv-msg", err.message);
+    }
+  });
+
+  document.getElementById("btn-run-whatif").addEventListener("click", async () => {
+    if (!currentRacePayload) return;
+    const sorted = [...currentRacePayload.entries].sort((a, b) => a.chul_no - b.chul_no);
+    const rows = document.querySelectorAll("#whatif-container .whatif-row[data-idx]");
+    rows.forEach((rowEl) => {
+      const idx = Number(rowEl.dataset.idx);
+      sorted[idx].rating = Number(rowEl.querySelector(".wi-rating").value) || sorted[idx].rating;
+      sorted[idx].wg_budam = Number(rowEl.querySelector(".wi-budam").value) || sorted[idx].wg_budam;
+      const oddsStr = rowEl.querySelector(".wi-odds").value.trim();
+      sorted[idx].win_odds = oddsStr ? Number(oddsStr) : null;
+    });
+    const payload = { ...currentRacePayload, entries: sorted };
+    const data = await fetchJSON("/api/predict", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    renderPrediction(data);
+    switchTab("predictions");
+  });
+
+  applyStaticTranslations();
+  await refreshAll();
+}
+
+init().catch((err) => {
+  console.error(err);
+  document.getElementById("model-status-pill").textContent = "Error: " + err.message;
+});

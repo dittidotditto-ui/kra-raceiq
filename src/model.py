@@ -1,0 +1,605 @@
+"""
+ML training, evaluation, and race prediction engine for KRA horse racing.
+
+Uses a pure-NumPy dual statistical/ML ensemble (no blocked Cython DLLs):
+1. Conditional Multinomial Logit (Bolton-Chapman / Benter Race Softmax Model)
+   for Win probability (1st place / 단승) — directly optimizes race-level
+   cross-entropy so probabilities naturally sum to 100% within every race.
+2. L2-Regularized Logistic Model for Top-3 probability (Place/Show / 연승·복승).
+
+Also computes:
+- Fair odds vs Market odds Expected Value (EV) & Quarter-Kelly stake
+- Top Exacta (쌍승), Quinella (복승), and Trifecta Box (삼복승) via Harville formula
+- Permutation feature importance & per-runner explainability tags
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import joblib
+import numpy as np
+import pandas as pd
+
+from .demo_data import (
+    RUNNING_STYLE_EN,
+    TRACK_CONDITION_EN,
+    TRACKS,
+    WEATHER_EN,
+    get_distance_category,
+    generate_demo_dataset,
+)
+from .features import (
+    FEATURE_COLUMNS,
+    FEATURE_LABELS,
+    HistoricalStatsTracker,
+    build_race_feature_rows,
+    build_training_dataset,
+)
+from .storage import load_real_history_df
+
+MODEL_PATH = Path(__file__).resolve().parent.parent / "models" / "kra_model.joblib"
+
+
+def _sigmoid(z: np.ndarray) -> np.ndarray:
+    z_clip = np.clip(z, -30.0, 30.0)
+    return 1.0 / (1.0 + np.exp(-z_clip))
+
+
+class RaceSoftmaxModel:
+    """
+    Conditional Multinomial Logit (Benter / Bolton-Chapman model) trained with
+    Adam + L2 regularization directly on race-level softmax log-likelihood.
+    """
+
+    def __init__(self, l2: float = 0.08, lr: float = 0.05, epochs: int = 280) -> None:
+        self.l2 = l2
+        self.lr = lr
+        self.epochs = epochs
+        self.mean_: np.ndarray | None = None
+        self.std_: np.ndarray | None = None
+        self.weights_: np.ndarray | None = None
+
+    def _standardize(self, X: np.ndarray, fit: bool = False) -> np.ndarray:
+        if fit:
+            self.mean_ = np.nanmean(X, axis=0)
+            self.std_ = np.nanstd(X, axis=0)
+            self.std_ = np.where(self.std_ < 1e-6, 1.0, self.std_)
+        X_filled = np.where(np.isnan(X), self.mean_, X)
+        return (X_filled - self.mean_) / self.std_
+
+    def fit(self, X_df: pd.DataFrame, race_ids: pd.Series, y_win: pd.Series) -> "RaceSoftmaxModel":
+        X_raw = X_df[FEATURE_COLUMNS].to_numpy(dtype=float)
+        X = self._standardize(X_raw, fit=True)
+        y = y_win.to_numpy(dtype=float)
+
+        # Precompute index slices per race for fast vectorized gradient steps
+        race_groups: list[np.ndarray] = []
+        for _, grp in pd.Series(race_ids).groupby(race_ids, sort=False):
+            race_groups.append(grp.index.to_numpy())
+
+        n_features = X.shape[1]
+        n_races = max(len(race_groups), 1)
+        w = np.zeros(n_features, dtype=float)
+        m = np.zeros(n_features, dtype=float)
+        v = np.zeros(n_features, dtype=float)
+        b1, b2, eps = 0.9, 0.999, 1e-8
+
+        for t in range(1, self.epochs + 1):
+            scores = X @ w
+            grad = np.zeros(n_features, dtype=float)
+            for idxs in race_groups:
+                s = scores[idxs]
+                s = s - np.max(s)
+                exp_s = np.exp(s)
+                probs = exp_s / np.sum(exp_s)
+                diff = probs - y[idxs]
+                grad += X[idxs].T @ diff
+
+            grad = grad / n_races + self.l2 * w
+            m = b1 * m + (1 - b1) * grad
+            v = b2 * v + (1 - b2) * (grad * grad)
+            m_hat = m / (1 - b1**t)
+            v_hat = v / (1 - b2**t)
+            w -= self.lr * m_hat / (np.sqrt(v_hat) + eps)
+
+        self.weights_ = w
+        return self
+
+    def predict_race_probs(self, X_df: pd.DataFrame) -> np.ndarray:
+        X_raw = X_df[FEATURE_COLUMNS].to_numpy(dtype=float)
+        X = self._standardize(X_raw, fit=False)
+        scores = X @ self.weights_
+        scores = scores - np.max(scores)
+        exp_s = np.exp(scores)
+        return exp_s / np.sum(exp_s)
+
+    def predict_grouped_probs(self, X_df: pd.DataFrame, race_ids: pd.Series) -> np.ndarray:
+        X_raw = X_df[FEATURE_COLUMNS].to_numpy(dtype=float)
+        X = self._standardize(X_raw, fit=False)
+        scores = X @ self.weights_
+        probs = np.zeros(len(X), dtype=float)
+        for _, grp in pd.Series(race_ids).reset_index(drop=True).groupby(race_ids.reset_index(drop=True), sort=False):
+            idxs = grp.index.to_numpy()
+            s = scores[idxs] - np.max(scores[idxs])
+            exp_s = np.exp(s)
+            probs[idxs] = exp_s / np.sum(exp_s)
+        return probs
+
+
+class LogisticTop3Model:
+    """L2-regularized Logistic Regression for Top-3 (Place/Show) probability."""
+
+    def __init__(self, l2: float = 0.05, lr: float = 0.05, epochs: int = 260) -> None:
+        self.l2 = l2
+        self.lr = lr
+        self.epochs = epochs
+        self.mean_: np.ndarray | None = None
+        self.std_: np.ndarray | None = None
+        self.weights_: np.ndarray | None = None
+        self.bias_: float = 0.0
+
+    def _standardize(self, X: np.ndarray, fit: bool = False) -> np.ndarray:
+        if fit:
+            self.mean_ = np.nanmean(X, axis=0)
+            self.std_ = np.nanstd(X, axis=0)
+            self.std_ = np.where(self.std_ < 1e-6, 1.0, self.std_)
+        X_filled = np.where(np.isnan(X), self.mean_, X)
+        return (X_filled - self.mean_) / self.std_
+
+    def fit(self, X_df: pd.DataFrame, y_top3: pd.Series) -> "LogisticTop3Model":
+        X_raw = X_df[FEATURE_COLUMNS].to_numpy(dtype=float)
+        X = self._standardize(X_raw, fit=True)
+        y = y_top3.to_numpy(dtype=float)
+
+        n_samples, n_features = X.shape
+        w = np.zeros(n_features, dtype=float)
+        b = 0.0
+        m_w = np.zeros(n_features, dtype=float)
+        v_w = np.zeros(n_features, dtype=float)
+        m_b, v_b = 0.0, 0.0
+        b1, b2, eps = 0.9, 0.999, 1e-8
+
+        for t in range(1, self.epochs + 1):
+            p = _sigmoid(X @ w + b)
+            diff = p - y
+            grad_w = (X.T @ diff) / n_samples + self.l2 * w
+            grad_b = float(np.mean(diff))
+
+            m_w = b1 * m_w + (1 - b1) * grad_w
+            v_w = b2 * v_w + (1 - b2) * (grad_w * grad_w)
+            m_b = b1 * m_b + (1 - b1) * grad_b
+            v_b = b2 * v_b + (1 - b2) * (grad_b * grad_b)
+
+            w -= self.lr * (m_w / (1 - b1**t)) / (np.sqrt(v_w / (1 - b2**t)) + eps)
+            b -= self.lr * (m_b / (1 - b1**t)) / (np.sqrt(v_b / (1 - b2**t)) + eps)
+
+        self.weights_ = w
+        self.bias_ = b
+        return self
+
+    def predict_probs(self, X_df: pd.DataFrame) -> np.ndarray:
+        X_raw = X_df[FEATURE_COLUMNS].to_numpy(dtype=float)
+        X = self._standardize(X_raw, fit=False)
+        return _sigmoid(X @ self.weights_ + self.bias_)
+
+
+@dataclass
+class ModelBundle:
+    win_model: RaceSoftmaxModel
+    top3_model: LogisticTop3Model
+    tracker: HistoricalStatsTracker
+    metrics: dict[str, Any]
+    feature_importances: list[dict[str, Any]]
+    training_summary: dict[str, Any]
+
+
+def _brier_score(y_true: np.ndarray, y_prob: np.ndarray) -> float:
+    return float(np.mean((y_true - y_prob) ** 2))
+
+
+def _binary_log_loss(y_true: np.ndarray, y_prob: np.ndarray) -> float:
+    p = np.clip(y_prob, 1e-6, 1.0 - 1e-6)
+    return float(-np.mean(y_true * np.log(p) + (1.0 - y_true) * np.log(1.0 - p)))
+
+
+def _normalize_top3_probs(raw_probs: np.ndarray, n_runners: int) -> np.ndarray:
+    target_sum = min(3.0, float(n_runners))
+    clipped = np.clip(raw_probs, 1e-4, 0.99)
+    scaled = clipped * (target_sum / clipped.sum())
+    for _ in range(5):
+        over = scaled > 0.98
+        if not np.any(over):
+            break
+        excess = float(np.sum(scaled[over] - 0.98))
+        scaled[over] = 0.98
+        under = ~over
+        if np.any(under) and np.sum(scaled[under]) > 0:
+            scaled[under] += excess * (scaled[under] / np.sum(scaled[under]))
+    return np.clip(scaled, 0.01, 0.98)
+
+
+def _harville_exotics(runners: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """Compute top Quinella (복승), Exacta (쌍승), and Trifecta Box (삼복승) via Harville model."""
+    top_pool = sorted(runners, key=lambda r: r["win_prob"], reverse=True)[:6]
+    exactas = []
+    quinellas_map: dict[tuple[int, int], float] = {}
+    name_by_no = {r["chul_no"]: r["hr_name"] for r in top_pool}
+
+    for i, a in enumerate(top_pool):
+        pa = a["win_prob"]
+        denom_a = max(1.0 - pa, 1e-6)
+        for j, b in enumerate(top_pool):
+            if i == j:
+                continue
+            pb = b["win_prob"]
+            p_ab = pa * (pb / denom_a)
+            exactas.append(
+                {
+                    "combo": f"{a['chul_no']} → {b['chul_no']}",
+                    "horses": f"{a['hr_name']} → {b['hr_name']}",
+                    "prob": round(p_ab * 100, 1),
+                    "fair_odds": round(1.0 / max(p_ab, 1e-4), 1),
+                }
+            )
+            pair = (min(a["chul_no"], b["chul_no"]), max(a["chul_no"], b["chul_no"]))
+            quinellas_map[pair] = quinellas_map.get(pair, 0.0) + p_ab
+
+    exactas.sort(key=lambda x: x["prob"], reverse=True)
+    quinellas = [
+        {
+            "combo": f"{a} - {b}",
+            "horses": f"{name_by_no[a]} / {name_by_no[b]}",
+            "prob": round(p * 100, 1),
+            "fair_odds": round(1.0 / max(p, 1e-4), 1),
+        }
+        for (a, b), p in sorted(quinellas_map.items(), key=lambda kv: kv[1], reverse=True)
+    ]
+
+    trifecta_map: dict[tuple[int, int, int], float] = {}
+    top5 = top_pool[:5]
+    for i, a in enumerate(top5):
+        pa = a["win_prob"]
+        da = max(1.0 - pa, 1e-6)
+        for j, b in enumerate(top5):
+            if j == i:
+                continue
+            pb = b["win_prob"]
+            dab = max(1.0 - pa - pb, 1e-6)
+            for k, c in enumerate(top5):
+                if k in (i, j):
+                    continue
+                pc = c["win_prob"]
+                p_abc = pa * (pb / da) * (pc / dab)
+                tri = tuple(sorted((a["chul_no"], b["chul_no"], c["chul_no"])))
+                trifecta_map[tri] = trifecta_map.get(tri, 0.0) + p_abc
+
+    trifectas = [
+        {
+            "combo": f"{a} - {b} - {c}",
+            "horses": f"{name_by_no[a]} / {name_by_no[b]} / {name_by_no[c]}",
+            "prob": round(p * 100, 1),
+            "fair_odds": round(1.0 / max(p, 1e-4), 1),
+        }
+        for (a, b, c), p in sorted(trifecta_map.items(), key=lambda kv: kv[1], reverse=True)
+    ]
+
+    return {
+        "quinella": quinellas[:5],
+        "exacta": exactas[:5],
+        "trifecta": trifectas[:5],
+    }
+
+
+def _explain_runner(feat_row: pd.Series, style: str) -> list[str]:
+    tags: list[str] = []
+    if feat_row["is_layoff_horse"] >= 1.0:
+        tags.append(f"휴양마 ({int(feat_row['days_since_last_race'])}d off)")
+    if feat_row["pace_front_advantage"] > 0:
+        tags.append("Lone Speed (단독선행)")
+    elif feat_row["pace_closer_advantage"] > 0:
+        tags.append("Pace Fits Closer (추입유리)")
+    if feat_row["track_pace_fit"] > 0:
+        tags.append(f"Track Fit ({style})")
+    if feat_row["moisture_front_interaction"] > 0:
+        tags.append(f"Wet Speed ({int(feat_row['moisture_pct'])}%)")
+    if feat_row["training_score"] >= 82:
+        tags.append(f"Sharp Training ({feat_row['training_score']:.0f})")
+    if feat_row["sire_top3_rate"] >= 0.36:
+        tags.append("Strong Bloodline (혈통)")
+    if feat_row["rating_rank"] <= 2:
+        tags.append(f"Top Rating (#{int(feat_row['rating_rank'])})")
+    if feat_row["hr_recent3_avg_ord"] <= 3.0 and feat_row["hr_starts"] >= 2:
+        tags.append(f"Hot Form ({feat_row['hr_recent3_avg_ord']:.1f})")
+    if feat_row["jk_win_rate"] >= 0.14:
+        tags.append(f"Top Jockey ({feat_row['jk_win_rate']*100:.0f}%)")
+    if feat_row["hr_dist_cat_top3_rate"] >= 0.42 and feat_row["hr_starts"] >= 2:
+        tags.append("Distance Fit (거리적성)")
+    if feat_row["chul_no"] <= 3 and feat_row["is_sprint"] > 0:
+        tags.append("Inside Gate Edge")
+    if not tags:
+        tags.append("Balanced Profile")
+    return tags[:4]
+
+
+def _compute_permutation_importance(
+    model: RaceSoftmaxModel,
+    X_val: pd.DataFrame,
+    race_ids_val: pd.Series,
+    y_win_val: np.ndarray,
+    seed: int = 42,
+) -> list[dict[str, Any]]:
+    rng = np.random.default_rng(seed)
+    base_probs = model.predict_grouped_probs(X_val, race_ids_val)
+    base_loss = _binary_log_loss(y_win_val, base_probs)
+
+    deltas = []
+    for col in FEATURE_COLUMNS:
+        col_deltas = []
+        for _ in range(3):
+            X_perm = X_val.copy()
+            X_perm[col] = rng.permutation(X_perm[col].to_numpy())
+            p = model.predict_grouped_probs(X_perm, race_ids_val)
+            col_deltas.append(max(0.0, _binary_log_loss(y_win_val, p) - base_loss))
+        deltas.append(float(np.mean(col_deltas)))
+
+    # Blend with standardized weight magnitudes if permutation noise is sparse
+    w_abs = np.abs(model.weights_)
+    imp_arr = np.array(deltas, dtype=float)
+    if imp_arr.sum() < 1e-6:
+        imp_arr = w_abs
+    imp_total = float(imp_arr.sum()) or 1.0
+
+    return sorted(
+        [
+            {
+                "feature": col,
+                "label": FEATURE_LABELS.get(col, col),
+                "importance": round(float(val / imp_total * 100), 1),
+            }
+            for col, val in zip(FEATURE_COLUMNS, imp_arr)
+        ],
+        key=lambda x: x["importance"],
+        reverse=True,
+    )[:10]
+
+
+def train_model(
+    history_df: pd.DataFrame | None = None,
+    save: bool = True,
+    data_source: str | None = None,
+) -> ModelBundle:
+    if history_df is None:
+        real_df = load_real_history_df()
+        if len(real_df) >= 20 and real_df["race_id"].nunique() >= 3:
+            history_df = real_df
+            data_source = "real"
+        else:
+            history_df, _ = generate_demo_dataset()
+            data_source = "demo"
+    elif data_source is None:
+        data_source = "real"
+
+    X_df, meta_df, full_tracker = build_training_dataset(history_df)
+
+    # Temporal split: first 80% of unique dates (or races if only 1 date) for training, last 20% for validation
+    unique_dates = sorted(meta_df["rc_date"].unique())
+    if len(unique_dates) >= 2:
+        split_idx = max(1, int(len(unique_dates) * 0.80))
+        if split_idx >= len(unique_dates):
+            split_idx = len(unique_dates) - 1
+        train_dates = set(unique_dates[:split_idx])
+        val_mask = ~meta_df["rc_date"].isin(train_dates)
+    else:
+        unique_races = list(meta_df["race_id"].unique())
+        split_idx = max(1, int(len(unique_races) * 0.80))
+        if split_idx >= len(unique_races):
+            split_idx = max(1, len(unique_races) - 1)
+        train_races = set(unique_races[:split_idx])
+        val_mask = ~meta_df["race_id"].isin(train_races)
+    train_mask = ~val_mask
+
+    X_train = X_df[train_mask].reset_index(drop=True)
+    X_val = X_df[val_mask].reset_index(drop=True)
+    meta_train = meta_df[train_mask].reset_index(drop=True)
+    meta_val = meta_df[val_mask].reset_index(drop=True)
+
+    win_model_eval = RaceSoftmaxModel().fit(X_train, meta_train["race_id"], meta_train["is_win"])
+    top3_model_eval = LogisticTop3Model().fit(X_train, meta_train["is_top3"])
+
+    val_win_probs = win_model_eval.predict_grouped_probs(X_val, meta_val["race_id"])
+    val_top3_probs = top3_model_eval.predict_probs(X_val)
+
+    meta_val["pred_win"] = val_win_probs
+    meta_val["pred_top3"] = val_top3_probs
+
+    top1_hits = 0
+    top1_in_top3 = 0
+    top3_overlap_sum = 0.0
+    n_val_races = 0
+
+    for _, grp in meta_val.groupby("race_id", sort=False):
+        pick_idx = grp["pred_win"].idxmax()
+        actual_ord = int(meta_val.loc[pick_idx, "ord"])
+        if actual_ord == 1:
+            top1_hits += 1
+        if actual_ord <= 3:
+            top1_in_top3 += 1
+
+        pred_top3_idxs = set(grp.nlargest(3, "pred_top3").index.tolist())
+        actual_top3_idxs = set(grp[grp["ord"] <= 3].index.tolist())
+        top3_overlap_sum += len(pred_top3_idxs & actual_top3_idxs) / 3.0
+        n_val_races += 1
+
+    y_win_val = meta_val["is_win"].to_numpy(dtype=float)
+    y_top3_val = meta_val["is_top3"].to_numpy(dtype=float)
+
+    metrics = {
+        "val_races": n_val_races,
+        "top1_win_accuracy": round(top1_hits / max(n_val_races, 1) * 100, 1),
+        "top1_place_accuracy": round(top1_in_top3 / max(n_val_races, 1) * 100, 1),
+        "top3_precision": round(top3_overlap_sum / max(n_val_races, 1) * 100, 1),
+        "win_brier_score": round(_brier_score(y_win_val, val_win_probs), 4),
+        "win_log_loss": round(_binary_log_loss(y_win_val, val_win_probs), 4),
+        "top3_brier_score": round(_brier_score(y_top3_val, val_top3_probs), 4),
+    }
+
+    feature_importances = _compute_permutation_importance(
+        win_model_eval, X_val, meta_val["race_id"], y_win_val
+    )
+
+    # Refit final production models on 100% of historical data
+    win_model = RaceSoftmaxModel().fit(X_df.reset_index(drop=True), meta_df["race_id"].reset_index(drop=True), meta_df["is_win"].reset_index(drop=True))
+    top3_model = LogisticTop3Model().fit(X_df.reset_index(drop=True), meta_df["is_top3"].reset_index(drop=True))
+
+    covered_meets = sorted({int(m) for m in meta_df["meet"].unique() if int(m) in TRACKS})
+    tracks_covered = [f"{TRACKS[m]['name_en']} ({TRACKS[m]['name_ko']})" for m in covered_meets] or [
+        "Seoul (서울)", "Busan-Gyeongnam (부경)", "Jeju (제주)"
+    ]
+
+    training_summary = {
+        "data_source": data_source,
+        "total_races": int(meta_df["race_id"].nunique()),
+        "total_entries": int(len(meta_df)),
+        "tracks_covered": tracks_covered,
+        "date_range": f"{unique_dates[0]} ~ {unique_dates[-1]}",
+        "model_type": "Conditional Multinomial Logit (Benter Race Softmax) + L2 Top-3 Ensemble",
+    }
+
+    bundle = ModelBundle(
+        win_model=win_model,
+        top3_model=top3_model,
+        tracker=full_tracker,
+        metrics=metrics,
+        feature_importances=feature_importances,
+        training_summary=training_summary,
+    )
+
+    if save:
+        MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
+        joblib.dump(bundle, MODEL_PATH)
+
+    return bundle
+
+
+def load_or_train_model() -> ModelBundle:
+    if MODEL_PATH.exists():
+        bundle: ModelBundle = joblib.load(MODEL_PATH)
+        # Automatically retrain if feature schema was upgraded
+        if bundle.win_model.weights_ is not None and len(bundle.win_model.weights_) == len(FEATURE_COLUMNS):
+            return bundle
+    return train_model(save=True)
+
+
+def predict_race(bundle: ModelBundle, race_data: dict[str, Any]) -> dict[str, Any]:
+    entries = race_data.get("entries", [])
+    if not entries:
+        raise ValueError("Race has no runner entries.")
+
+    X_race, resolved_styles, pace_summary = build_race_feature_rows(entries, bundle.tracker)
+    win_probs = bundle.win_model.predict_race_probs(X_race)
+    raw_top3 = bundle.top3_model.predict_probs(X_race)
+    top3_probs = _normalize_top3_probs(raw_top3, len(entries))
+
+    predictions: list[dict[str, Any]] = []
+    for idx, entry in enumerate(entries):
+        wp = float(win_probs[idx])
+        tp = float(top3_probs[idx])
+        fair_odds = round(1.0 / max(wp, 1e-4), 2)
+        market_odds = entry.get("win_odds")
+        if market_odds is not None and float(market_odds) > 1.0:
+            market_odds = float(market_odds)
+            ev = round(wp * market_odds, 2)
+            edge_pct = round((wp - (1.0 / market_odds)) * 100, 1)
+            b = market_odds - 1.0
+            kelly = max(0.0, (wp * b - (1.0 - wp)) / max(b, 1e-6)) * 0.25
+            kelly_pct = round(min(kelly * 100, 10.0), 1)
+        else:
+            market_odds = None
+            ev = None
+            edge_pct = None
+            kelly_pct = 0.0
+
+        feat_row = X_race.iloc[idx]
+        style = resolved_styles[idx]
+        predictions.append(
+            {
+                "chul_no": int(entry.get("chul_no") or (idx + 1)),
+                "hr_no": str(entry.get("hr_no") or ""),
+                "hr_name": str(entry.get("hr_name") or f"Horse #{idx + 1}"),
+                "sire_name": str(entry.get("sire_name") or "-"),
+                "running_style": style,
+                "running_style_en": RUNNING_STYLE_EN.get(style, style),
+                "training_score": round(float(feat_row["training_score"]), 1),
+                "days_since_last_race": int(feat_row["days_since_last_race"]),
+                "is_layoff_horse": bool(feat_row["is_layoff_horse"] >= 1.0),
+                "age": int(entry.get("age") or 4),
+                "sex": str(entry.get("sex") or "수"),
+                "rating": int(entry.get("rating") or 50),
+                "wg_budam": float(entry.get("wg_budam") or 54.0),
+                "wg_hr": float(entry.get("wg_hr") or 480.0),
+                "wg_diff": int(entry.get("wg_diff") or 0),
+                "jk_name": str(entry.get("jk_name") or "-"),
+                "tr_name": str(entry.get("tr_name") or "-"),
+                "win_prob": wp,
+                "win_pct": round(wp * 100, 1),
+                "top3_prob": tp,
+                "top3_pct": round(tp * 100, 1),
+                "fair_odds": fair_odds,
+                "win_odds": market_odds,
+                "ev": ev,
+                "edge_pct": edge_pct,
+                "kelly_pct": kelly_pct,
+                "is_value": bool(ev is not None and ev >= 1.10 and wp >= 0.08),
+                "hr_starts": int(feat_row["hr_starts"]),
+                "hr_top3_rate": round(float(feat_row["hr_top3_rate"]) * 100, 1),
+                "sire_top3_rate": round(float(feat_row["sire_top3_rate"]) * 100, 1),
+                "jk_win_rate": round(float(feat_row["jk_win_rate"]) * 100, 1),
+                "tr_win_rate": round(float(feat_row["tr_win_rate"]) * 100, 1),
+                "factors": _explain_runner(feat_row, style),
+            }
+        )
+
+    predictions.sort(key=lambda r: r["win_prob"], reverse=True)
+    for rank_i, p in enumerate(predictions, start=1):
+        p["pred_rank"] = rank_i
+
+    exotics = _harville_exotics(predictions)
+    value_picks = [p for p in predictions if p["is_value"]]
+
+    meet = int(race_data.get("meet", 1))
+    track_info = TRACKS.get(meet, TRACKS[1])
+    rc_dist = int(race_data.get("rc_dist", 1200))
+    dist_ko, dist_en = get_distance_category(rc_dist)
+    weather = str(race_data.get("weather", "맑음"))
+    track_cond = str(race_data.get("track_cond", "양호"))
+
+    return {
+        "race": {
+            "race_id": race_data.get("race_id", "custom"),
+            "rc_date": race_data.get("rc_date", ""),
+            "meet": meet,
+            "track_en": race_data.get("track_en", track_info["name_en"]),
+            "track_ko": race_data.get("track_ko", track_info["name_ko"]),
+            "track_characteristics": track_info["characteristics"],
+            "rc_no": race_data.get("rc_no", 1),
+            "rc_dist": rc_dist,
+            "dist_cat_ko": dist_ko,
+            "dist_cat_en": dist_en,
+            "grade": race_data.get("grade", ""),
+            "weather": weather,
+            "weather_en": WEATHER_EN.get(weather, weather),
+            "track_cond": track_cond,
+            "track_cond_en": TRACK_CONDITION_EN.get(track_cond, track_cond),
+            "moisture_pct": int(race_data.get("moisture_pct", X_race["moisture_pct"].iloc[0])),
+            "pace_summary": pace_summary,
+            "n_runners": len(predictions),
+            "source": race_data.get("source", "demo"),
+        },
+        "predictions": predictions,
+        "top_pick": predictions[0],
+        "value_picks": value_picks[:3],
+        "exotics": exotics,
+    }

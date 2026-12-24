@@ -1,0 +1,471 @@
+"""
+Official Korea Racing Authority (KRA / 한국마사회) Open API client (data.go.kr).
+
+Supports:
+- Race entry sheets / racecards (출전표 상세정보: API26_2/entrySheet_2)
+  - Single race OR full race day schedule (all races R1..R12)
+- Historical & finished race results (경주성적표: API214_1/raceDetailResult_1)
+  - Single race day OR smart Fri/Sat/Sun date range sync
+
+Track (`meet`) codes used by KRA:
+- 1: Seoul (서울)           — typically Sat & Sun
+- 2: Jeju (제주)            — typically Fri & Sat
+- 3: Busan-Gyeongnam (부경) — typically Fri & Sun
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+import urllib.parse
+import xml.etree.ElementTree as ET
+from datetime import date, datetime, timedelta
+from typing import Any
+
+import httpx
+
+from .demo_data import (
+    MOISTURE_RANGE_BY_COND,
+    TRACK_CONDITION_EN,
+    TRACKS,
+    WEATHER_EN,
+    get_distance_category,
+)
+from .storage import get_saved_api_key
+
+KRA_BASE_URL = "https://apis.data.go.kr/B551015"
+ENTRY_SHEET_ENDPOINT = f"{KRA_BASE_URL}/API26_2/entrySheet_2"
+RACE_RESULT_ENDPOINT = f"{KRA_BASE_URL}/API214_1/raceDetailResult_1"
+
+# KRA weekly schedule: weekday() -> Monday=0 ... Sunday=6
+KRA_WEEKDAY_MEETS: dict[int, list[int]] = {
+    4: [2, 3],        # Friday: Jeju, Busan-Gyeongnam
+    5: [1, 2, 4],     # Saturday: Seoul, Jeju, Yeongcheon
+    6: [1, 3, 4],     # Sunday: Seoul, Busan-Gyeongnam, Yeongcheon
+}
+
+
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    try:
+        if val is None or val == "":
+            return default
+        s = re.sub(r"[^0-9.\-+]", "", str(val).replace(",", "").strip())
+        if not s or s in ("-", "+", "."):
+            return default
+        return float(s)
+    except (ValueError, TypeError):
+        return default
+
+
+def _safe_int(val: Any, default: int = 0) -> int:
+    try:
+        if val is None or val == "":
+            return default
+        return int(round(_safe_float(val, float(default))))
+    except (ValueError, TypeError):
+        return default
+
+
+def _parse_kra_response(resp: httpx.Response) -> tuple[list[dict[str, Any]], int]:
+    """
+    Parse KRA data.go.kr response (JSON or XML fallback).
+    Raises descriptive RuntimeError if data.go.kr returns an auth/quota error XML.
+    Returns (items_list, total_count).
+    """
+    text = resp.text.strip()
+    if not text:
+        return [], 0
+
+    # Handle JSON response
+    if text.startswith("{"):
+        data = resp.json()
+        header = data.get("response", {}).get("header", {})
+        code = str(header.get("resultCode", "00"))
+        if code not in ("00", "0", "None", ""):
+            raise RuntimeError(
+                f"KRA API error ({code}): {header.get('resultMsg', 'Unknown error')}"
+            )
+        body = data.get("response", {}).get("body", {})
+        total_count = _safe_int(body.get("totalCount"), 0)
+        items = body.get("items", {})
+        if isinstance(items, str) or not items:
+            return [], total_count
+        item = items.get("item", [])
+        if isinstance(item, dict):
+            return [item], total_count
+        if isinstance(item, list):
+            return item, total_count
+        return [], total_count
+
+    # Handle XML response (data.go.kr often returns XML on key errors even if _type=json)
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError as exc:
+        raise RuntimeError(f"Unexpected non-JSON KRA API response: {text[:180]}") from exc
+
+    err_msg = root.findtext(".//returnAuthMsg") or root.findtext(".//resultMsg")
+    err_code = root.findtext(".//returnReasonCode") or root.findtext(".//resultCode")
+    if err_code and err_code not in ("00", "0"):
+        hint = ""
+        if "SERVICE_KEY_IS_NOT_REGISTERED" in str(err_msg):
+            hint = " (Tip: Newly issued data.go.kr keys can take 10–30 min to activate, or try the other Encoding/Decoding key.)"
+        raise RuntimeError(f"KRA API error ({err_code}): {err_msg}{hint}")
+
+    items_out: list[dict[str, Any]] = []
+    for item_el in root.findall(".//item"):
+        items_out.append({child.tag: (child.text or "").strip() for child in item_el})
+    total_count = _safe_int(root.findtext(".//totalCount"), len(items_out))
+    return items_out, total_count
+
+
+def _normalize_entry(it: dict[str, Any], clean_date: str, meet: int, default_rc_no: int, idx: int) -> dict[str, Any]:
+    track = TRACKS.get(meet, TRACKS[1])
+    rc_no = _safe_int(it.get("rcNo") or it.get("rc_no"), default_rc_no)
+    chul_no = _safe_int(it.get("chulNo") or it.get("chul_no"), idx)
+    rating = _safe_int(it.get("rating"), 50)
+    wg_budam = _safe_float(it.get("wgBudam") or it.get("wg_budam"), 54.0)
+    wg_hr_raw = it.get("wgHr") or it.get("wg_hr") or ""
+    wg_hr = _safe_float(str(wg_hr_raw).split("(")[0], 475.0 if meet != 2 else 310.0)
+    wg_diff = _safe_int(it.get("wgHrChg") or it.get("wg_diff"), 0)
+    if wg_diff == 0 and "(" in str(wg_hr_raw):
+        m = re.search(r"\(([+\-]?\d+)\)", str(wg_hr_raw))
+        if m:
+            wg_diff = int(m.group(1))
+    win_odds = _safe_float(it.get("winOdds") or it.get("win_odds"), 0.0)
+    ord_raw = it.get("ord") or it.get("rk")
+    ord_int = _safe_int(ord_raw, 0)
+    rc_time = _safe_float(it.get("rcTime") or it.get("rc_time"), 0.0)
+    track_cond_raw = str(it.get("track") or it.get("track_cond") or "양호").strip()
+    track_cond = "양호"
+    for cond_key in TRACK_CONDITION_EN:
+        if cond_key in track_cond_raw:
+            track_cond = cond_key
+            break
+
+    # Extract moisture % (함수율) from `water`, `moisture_pct`, or inside `track` e.g. "다습(12%)"
+    moisture_pct = _safe_int(it.get("water") or it.get("moisture_pct"), -1)
+    if moisture_pct < 0:
+        m_pct = re.search(r"(\d+)\s*%", track_cond_raw)
+        if m_pct:
+            moisture_pct = int(m_pct.group(1))
+        else:
+            lo, hi = MOISTURE_RANGE_BY_COND.get(track_cond, (6, 9))
+            moisture_pct = (lo + hi) // 2
+
+    weather = str(it.get("weath") or it.get("weather") or "맑음").strip()
+    for w_key in WEATHER_EN:
+        if w_key in weather:
+            weather = w_key
+            break
+
+    sire_name = str(
+        it.get("sireName") or it.get("buName") or it.get("sire_name") or ""
+    ).strip()
+
+    # Early corner position (ord1c / ord2c) for running style (선행/선입/추입)
+    ord1c = _safe_int(it.get("ord1c") or it.get("ord2c") or it.get("ord3c"), 0)
+    running_style = str(it.get("running_style") or "").strip()
+    if not running_style and ord1c > 0:
+        if ord1c <= 3:
+            running_style = "선행"
+        elif ord1c <= 6:
+            running_style = "선입"
+        else:
+            running_style = "추입"
+
+    training_score = _safe_float(it.get("training_score") or it.get("trCnt"), 70.0)
+    rc_dist = _safe_int(it.get("rcDist") or it.get("rc_dist"), 1200)
+    dist_cat_ko, dist_cat_en = get_distance_category(rc_dist)
+
+    return {
+        "race_id": f"{clean_date}_{meet}_{rc_no:02d}",
+        "rc_date": clean_date,
+        "meet": meet,
+        "track_en": track["name_en"],
+        "track_ko": track["name_ko"],
+        "rc_no": rc_no,
+        "rc_dist": rc_dist,
+        "dist_cat_ko": dist_cat_ko,
+        "dist_cat_en": dist_cat_en,
+        "grade": str(it.get("rank") or it.get("grade") or "국5등급").strip(),
+        "weather": weather,
+        "track_cond": track_cond,
+        "moisture_pct": moisture_pct,
+        "chul_no": chul_no,
+        "hr_no": str(it.get("hrNo") or it.get("hr_no") or f"KRA{meet}_{chul_no}").strip(),
+        "hr_name": str(it.get("hrName") or it.get("hr_name") or f"Horse #{chul_no}").strip(),
+        "sire_name": sire_name,
+        "running_style": running_style,
+        "ord1c": ord1c if ord1c > 0 else None,
+        "training_score": training_score,
+        "age": _safe_int(it.get("age"), 4),
+        "sex": str(it.get("sex") or "수").strip()[:1] or "수",
+        "rating": rating,
+        "wg_budam": wg_budam,
+        "wg_hr": wg_hr,
+        "wg_diff": wg_diff,
+        "jk_name": str(it.get("jkName") or it.get("jk_name") or "미정").strip(),
+        "tr_name": str(it.get("trName") or it.get("tr_name") or "미정").strip(),
+        "win_odds": win_odds if win_odds > 1.0 else None,
+        "ord": ord_int if ord_int > 0 else None,
+        "rc_time": rc_time if rc_time > 0 else None,
+    }
+
+
+def _group_entries_into_races(entries: list[dict[str, Any]], source: str) -> list[dict[str, Any]]:
+    by_race: dict[str, list[dict[str, Any]]] = {}
+    for e in entries:
+        by_race.setdefault(e["race_id"], []).append(e)
+
+    races: list[dict[str, Any]] = []
+    for race_id in sorted(by_race.keys()):
+        group = sorted(by_race[race_id], key=lambda r: r["chul_no"])
+        first = group[0]
+        dist_ko, dist_en = get_distance_category(first["rc_dist"])
+        track_info = TRACKS.get(first["meet"], TRACKS[1])
+        races.append(
+            {
+                "race_id": race_id,
+                "rc_date": first["rc_date"],
+                "meet": first["meet"],
+                "track_en": first["track_en"],
+                "track_ko": first["track_ko"],
+                "track_characteristics": track_info["characteristics"],
+                "rc_no": first["rc_no"],
+                "rc_dist": first["rc_dist"],
+                "dist_cat_ko": dist_ko,
+                "dist_cat_en": dist_en,
+                "grade": first["grade"],
+                "weather": first.get("weather", "맑음"),
+                "weather_en": WEATHER_EN.get(first.get("weather", "맑음"), first.get("weather", "맑음")),
+                "track_cond": first["track_cond"],
+                "track_cond_en": TRACK_CONDITION_EN.get(first["track_cond"], first["track_cond"]),
+                "moisture_pct": first.get("moisture_pct", 7),
+                "n_runners": len(group),
+                "source": source,
+                "entries": group,
+            }
+        )
+    return races
+
+
+def get_upcoming_kra_dates(days_ahead: int = 14) -> list[dict[str, Any]]:
+    """Return upcoming KRA race days (Fri/Sat/Sun) starting from today."""
+    today = date.today()
+    out = []
+    for offset in range(days_ahead + 1):
+        d = today + timedelta(days=offset)
+        meets = KRA_WEEKDAY_MEETS.get(d.weekday())
+        if meets:
+            out.append(
+                {
+                    "rc_date": d.strftime("%Y%m%d"),
+                    "label": d.strftime("%Y-%m-%d (%a)"),
+                    "meets": meets,
+                    "tracks": [TRACKS[m]["name_en"] for m in meets],
+                }
+            )
+    return out
+
+
+class KRAOpenAPIClient:
+    def __init__(self, service_key: str | None = None, timeout: float = 18.0) -> None:
+        self.service_key = (service_key or get_saved_api_key() or os.getenv("KRA_API_KEY", "")).strip()
+        self.timeout = timeout
+
+    def _build_url(self, endpoint: str, params: dict[str, Any]) -> str:
+        key = self.service_key
+        if "%" not in key:
+            key = urllib.parse.quote(key, safe="")
+        query_parts = [f"serviceKey={key}"]
+        for k, v in params.items():
+            if v is not None and v != "":
+                query_parts.append(f"{urllib.parse.quote(str(k))}={urllib.parse.quote(str(v))}")
+        return f"{endpoint}?{'&'.join(query_parts)}"
+
+    async def _fetch_paginated(
+        self,
+        client: httpx.AsyncClient,
+        endpoint: str,
+        params: dict[str, Any],
+        max_pages: int = 6,
+    ) -> list[dict[str, Any]]:
+        all_items: list[dict[str, Any]] = []
+        for page in range(1, max_pages + 1):
+            p = {**params, "numOfRows": 100, "pageNo": page, "_type": "json"}
+            url = self._build_url(endpoint, p)
+            resp = await client.get(url)
+            resp.raise_for_status()
+            items, total_count = _parse_kra_response(resp)
+            if not items:
+                break
+            all_items.extend(items)
+            if len(all_items) >= total_count or len(items) < 100:
+                break
+        return all_items
+
+    async def test_key(self) -> dict[str, Any]:
+        """Verify that the data.go.kr API key is accepted by KRA gateway."""
+        if not self.service_key:
+            raise ValueError("No KRA API key provided.")
+        url = self._build_url(
+            RACE_RESULT_ENDPOINT,
+            {"meet": 1, "numOfRows": 1, "pageNo": 1, "_type": "json"},
+        )
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            resp = await client.get(url)
+            resp.raise_for_status()
+            items, total_count = _parse_kra_response(resp)
+        return {
+            "ok": True,
+            "total_records_available": total_count,
+            "sample_received": len(items) > 0,
+        }
+
+    async def fetch_entry_sheet(
+        self,
+        rc_date: str,
+        meet: int,
+        rc_no: int,
+    ) -> dict[str, Any]:
+        """Fetch a single KRA racecard (출전표)."""
+        if not self.service_key:
+            raise ValueError("Missing KRA Open API service key (data.go.kr).")
+
+        clean_date = rc_date.replace("-", "").strip()
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            items = await self._fetch_paginated(
+                client,
+                ENTRY_SHEET_ENDPOINT,
+                {"meet": meet, "rc_date": clean_date, "rc_no": rc_no},
+                max_pages=2,
+            )
+
+        if not items:
+            raise LookupError(
+                f"No KRA entry sheet found for date={clean_date}, meet={meet}, race={rc_no}."
+            )
+
+        entries = [
+            _normalize_entry(it, clean_date, meet, rc_no, idx)
+            for idx, it in enumerate(items, start=1)
+        ]
+        races = _group_entries_into_races(entries, source="kra_open_api")
+        return races[0]
+
+    async def fetch_day_schedule(
+        self,
+        rc_date: str,
+        meet: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Fetch all upcoming/scheduled races for a given date (one track or all tracks)."""
+        if not self.service_key:
+            raise ValueError("Missing KRA Open API service key (data.go.kr).")
+
+        clean_date = rc_date.replace("-", "").strip()
+        meets_to_query = [meet] if meet is not None else [1, 2, 3, 4]
+        all_races: list[dict[str, Any]] = []
+
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            for m in meets_to_query:
+                items = await self._fetch_paginated(
+                    client,
+                    ENTRY_SHEET_ENDPOINT,
+                    {"meet": m, "rc_date": clean_date},
+                    max_pages=4,
+                )
+                if not items:
+                    continue
+                entries = [
+                    _normalize_entry(it, clean_date, m, 1, idx)
+                    for idx, it in enumerate(items, start=1)
+                ]
+                all_races.extend(_group_entries_into_races(entries, source="kra_open_api"))
+
+        return all_races
+
+    async def fetch_race_results_day(
+        self,
+        rc_date: str,
+        meet: int,
+        client: httpx.AsyncClient | None = None,
+    ) -> list[dict[str, Any]]:
+        """Fetch all finished race results for one date + track (API214_1)."""
+        if not self.service_key:
+            raise ValueError("Missing KRA Open API service key (data.go.kr).")
+
+        clean_date = rc_date.replace("-", "").strip()
+
+        async def _run(c: httpx.AsyncClient) -> list[dict[str, Any]]:
+            items = await self._fetch_paginated(
+                c,
+                RACE_RESULT_ENDPOINT,
+                {"meet": meet, "rc_date": clean_date},
+                max_pages=5,
+            )
+            entries = [
+                _normalize_entry(it, clean_date, meet, 1, idx)
+                for idx, it in enumerate(items, start=1)
+            ]
+            # Keep only finished runners with a valid finish rank (ord > 0)
+            return [e for e in entries if e["ord"] is not None and e["ord"] > 0]
+
+        if client is not None:
+            return await _run(client)
+        async with httpx.AsyncClient(timeout=self.timeout) as c:
+            return await _run(c)
+
+    async def fetch_results_range(
+        self,
+        start_date: str,
+        end_date: str,
+        meets: list[int] | None = None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """
+        Smartly iterate over KRA race days (Fri/Sat/Sun) between start_date and end_date
+        and fetch all finished race results.
+        Returns (rows, api_calls_made).
+        """
+        if not self.service_key:
+            raise ValueError("Missing KRA Open API service key (data.go.kr).")
+
+        d_start = datetime.strptime(start_date.replace("-", "").strip()[:8], "%Y%m%d").date()
+        d_end = datetime.strptime(end_date.replace("-", "").strip()[:8], "%Y%m%d").date()
+        allowed_meets = set(meets or [1, 2, 3])
+
+        tasks_spec: list[tuple[str, int]] = []
+        cur = d_start
+        while cur <= d_end:
+            day_meets = KRA_WEEKDAY_MEETS.get(cur.weekday(), [])
+            for m in day_meets:
+                if m in allowed_meets:
+                    tasks_spec.append((cur.strftime("%Y%m%d"), m))
+            cur += timedelta(days=1)
+
+        all_rows: list[dict[str, Any]] = []
+        sem = asyncio.Semaphore(4)  # polite concurrency against data.go.kr
+
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async def _fetch_one(d_str: str, m: int) -> list[dict[str, Any]]:
+                async with sem:
+                    return await self.fetch_race_results_day(d_str, m, client=client)
+
+            results = await asyncio.gather(
+                *[_fetch_one(d_str, m) for d_str, m in tasks_spec],
+                return_exceptions=True,
+            )
+
+        first_auth_err: Exception | None = None
+        for res in results:
+            if isinstance(res, Exception):
+                # Propagate auth / key errors immediately
+                if "SERVICE_KEY" in str(res) or "KRA API error" in str(res):
+                    first_auth_err = res
+                continue
+            all_rows.extend(res)
+
+        if first_auth_err and not all_rows:
+            raise first_auth_err
+
+        return all_rows, len(tasks_spec)

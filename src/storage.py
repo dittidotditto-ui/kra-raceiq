@@ -1,0 +1,251 @@
+"""
+Local SQLite persistence for real KRA historical race results and local API config.
+
+Allows KRA RaceIQ to:
+- Store real historical KRA race results incrementally without duplicates
+- Automatically ingest newly finished races (e.g. today's races) and retrain
+  so next week's predictions reflect the latest form
+- Persist the user's data.go.kr API key locally in data/config.json
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from contextlib import closing
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+DATA_DIR = BASE_DIR / "data"
+DB_PATH = DATA_DIR / "kra_history.db"
+CONFIG_PATH = DATA_DIR / "config.json"
+
+RESULT_COLUMNS = [
+    "race_id",
+    "rc_date",
+    "meet",
+    "track_en",
+    "track_ko",
+    "rc_no",
+    "rc_dist",
+    "grade",
+    "weather",
+    "track_cond",
+    "moisture_pct",
+    "chul_no",
+    "hr_no",
+    "hr_name",
+    "sire_name",
+    "running_style",
+    "ord1c",
+    "training_score",
+    "age",
+    "sex",
+    "rating",
+    "wg_budam",
+    "wg_hr",
+    "wg_diff",
+    "jk_name",
+    "tr_name",
+    "win_odds",
+    "ord",
+    "rc_time",
+]
+
+
+def _get_conn() -> sqlite3.Connection:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(DB_PATH))
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db() -> None:
+    with closing(_get_conn()) as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS race_results (
+                race_id TEXT NOT NULL,
+                rc_date TEXT NOT NULL,
+                meet INTEGER NOT NULL,
+                track_en TEXT,
+                track_ko TEXT,
+                rc_no INTEGER NOT NULL,
+                rc_dist INTEGER,
+                grade TEXT,
+                weather TEXT,
+                track_cond TEXT,
+                moisture_pct INTEGER,
+                chul_no INTEGER NOT NULL,
+                hr_no TEXT,
+                hr_name TEXT,
+                sire_name TEXT,
+                running_style TEXT,
+                ord1c INTEGER,
+                training_score REAL,
+                age INTEGER,
+                sex TEXT,
+                rating INTEGER,
+                wg_budam REAL,
+                wg_hr REAL,
+                wg_diff INTEGER,
+                jk_name TEXT,
+                tr_name TEXT,
+                win_odds REAL,
+                ord INTEGER NOT NULL,
+                rc_time REAL,
+                synced_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (race_id, chul_no)
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_race_results_date_meet ON race_results(rc_date, meet)"
+        )
+        # Safe schema migration for existing DBs
+        existing_cols = {
+            r["name"] for r in conn.execute("PRAGMA table_info(race_results)").fetchall()
+        }
+        migrations = {
+            "weather": "TEXT",
+            "moisture_pct": "INTEGER",
+            "sire_name": "TEXT",
+            "running_style": "TEXT",
+            "ord1c": "INTEGER",
+            "training_score": "REAL",
+        }
+        for col, col_type in migrations.items():
+            if col not in existing_cols:
+                conn.execute(f"ALTER TABLE race_results ADD COLUMN {col} {col_type}")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sync_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                synced_at TEXT NOT NULL,
+                start_date TEXT,
+                end_date TEXT,
+                races_added INTEGER DEFAULT 0,
+                rows_upserted INTEGER DEFAULT 0,
+                note TEXT
+            )
+            """
+        )
+        conn.commit()
+
+
+def upsert_race_results(rows: list[dict[str, Any]]) -> dict[str, int]:
+    """Insert or update real KRA race result rows. Returns counts of races/rows saved."""
+    init_db()
+    if not rows:
+        return {"races_saved": 0, "rows_saved": 0}
+
+    valid_rows = [r for r in rows if r.get("ord") is not None and int(r["ord"]) > 0]
+    if not valid_rows:
+        return {"races_saved": 0, "rows_saved": 0}
+
+    placeholders = ", ".join(["?"] * len(RESULT_COLUMNS))
+    cols_sql = ", ".join(RESULT_COLUMNS)
+    update_cols = ", ".join(
+        f"{c}=excluded.{c}" for c in RESULT_COLUMNS if c not in ("race_id", "chul_no")
+    )
+
+    sql = f"""
+        INSERT INTO race_results ({cols_sql})
+        VALUES ({placeholders})
+        ON CONFLICT(race_id, chul_no) DO UPDATE SET
+            {update_cols},
+            synced_at = CURRENT_TIMESTAMP
+    """
+
+    values = [tuple(r.get(c) for c in RESULT_COLUMNS) for r in valid_rows]
+    unique_races = {r["race_id"] for r in valid_rows}
+
+    with closing(_get_conn()) as conn:
+        conn.executemany(sql, values)
+        conn.commit()
+
+    return {"races_saved": len(unique_races), "rows_saved": len(valid_rows)}
+
+
+def log_sync(start_date: str, end_date: str, races_added: int, rows_upserted: int, note: str = "") -> None:
+    init_db()
+    with closing(_get_conn()) as conn:
+        conn.execute(
+            """
+            INSERT INTO sync_log (synced_at, start_date, end_date, races_added, rows_upserted, note)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (datetime.now().isoformat(timespec="seconds"), start_date, end_date, races_added, rows_upserted, note),
+        )
+        conn.commit()
+
+
+def load_real_history_df() -> pd.DataFrame:
+    init_db()
+    with closing(_get_conn()) as conn:
+        df = pd.read_sql_query(
+            f"SELECT {', '.join(RESULT_COLUMNS)} FROM race_results ORDER BY rc_date, meet, rc_no, chul_no",
+            conn,
+        )
+    return df
+
+
+def get_history_stats() -> dict[str, Any]:
+    init_db()
+    with closing(_get_conn()) as conn:
+        row = conn.execute(
+            """
+            SELECT
+                COUNT(DISTINCT race_id) AS total_races,
+                COUNT(*) AS total_entries,
+                MIN(rc_date) AS min_date,
+                MAX(rc_date) AS max_date
+            FROM race_results
+            """
+        ).fetchone()
+        meets = [
+            r["meet"]
+            for r in conn.execute("SELECT DISTINCT meet FROM race_results ORDER BY meet").fetchall()
+        ]
+        last_sync = conn.execute(
+            "SELECT synced_at, start_date, end_date, races_added, note FROM sync_log ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+
+    return {
+        "total_races": int(row["total_races"] or 0),
+        "total_entries": int(row["total_entries"] or 0),
+        "min_date": row["min_date"],
+        "max_date": row["max_date"],
+        "meets": meets,
+        "last_sync": dict(last_sync) if last_sync else None,
+    }
+
+
+def load_config() -> dict[str, Any]:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    if CONFIG_PATH.exists():
+        try:
+            return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+    return {}
+
+
+def save_config(updates: dict[str, Any]) -> dict[str, Any]:
+    cfg = load_config()
+    cfg.update(updates)
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    CONFIG_PATH.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+    return cfg
+
+
+def get_saved_api_key() -> str:
+    env_key = os.getenv("KRA_API_KEY", "").strip()
+    if env_key:
+        return env_key
+    return str(load_config().get("kra_api_key", "")).strip()
