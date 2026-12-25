@@ -661,17 +661,24 @@ function renderPrediction(data) {
   const renderExotic = (elId, items) => {
     document.getElementById(elId).innerHTML = items
       .map(
-        (it) => `
+        (it) => {
+          const reason = currentLang === "ko" ? it.reason_ko : it.reason_en;
+          const reasonHtml = reason
+            ? `<div class="exotic-reason">${reason}</div>`
+            : "";
+          return `
         <div class="exotic-item">
-          <div>
+          <div style="flex:1;padding-right:10px">
             <div class="exotic-combo">${it.combo}</div>
             <div class="exotic-horses">${it.horses}</div>
+            ${reasonHtml}
           </div>
           <div class="exotic-prob">
             <div>${it.prob}%</div>
             <div class="muted" style="font-size:11px">${t("fair_label")} ${it.fair_odds}x</div>
           </div>
-        </div>`
+        </div>`;
+        }
       )
       .join("");
   };

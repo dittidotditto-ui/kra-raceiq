@@ -269,11 +269,53 @@ def _normalize_top3_probs(raw_probs: np.ndarray, n_runners: int) -> np.ndarray:
     return np.clip(scaled, 0.01, 0.98)
 
 
-def _harville_exotics(runners: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+def _trifecta_reasons(horses: list[dict[str, Any]], track_en: str, track_ko: str) -> tuple[str, str]:
+    """Generate concise English & Korean explanations for why a 3-horse Trifecta combo is strong."""
+    avg_top3 = round(sum(h["top3_pct"] for h in horses) / len(horses), 1)
+    styles = [h.get("running_style", "") for h in horses]
+    has_front = "선행" in styles
+    has_late = ("선입" in styles) or ("추입" in styles)
+
+    # Pace synergy reason
+    if has_front and has_late:
+        pace_en = "Balanced pace mix (front speed + stalker/closer)"
+        pace_ko = "전개 균형 우수 (선행 스피드 + 선입/추입 탄력 조합)"
+    elif styles.count("선행") >= 2:
+        pace_en = f"Strong early-speed group suited to {track_en}"
+        pace_ko = f"{track_ko} 주로에 유리한 초반 선행 강세 조합"
+    elif styles.count("추입") >= 2 or styles.count("선입") >= 2:
+        pace_en = "Stalker/closer trio built for late stretch finish"
+        pace_ko = "직선 주로 막판 탄력이 강한 선입·추입 조합"
+    else:
+        pace_en = "Top-ranked trio by joint Harville finish probability"
+        pace_ko = "하빌(Harville) 결합 확률 기준 최상위 3두 조합"
+
+    # Highlight strongest jockey / speed / form edge among the 3
+    best_jk = max(horses, key=lambda h: h.get("jk_win_rate", 0))
+    best_win = max(horses, key=lambda h: h.get("win_pct", 0))
+    extras_en = [f"Avg Top-3 prob {avg_top3}%", f"Anchor #{best_win['chul_no']} ({best_win['win_pct']}% W)"]
+    extras_ko = [f"3두 평균 연승률 {avg_top3}%", f"축마 #{best_win['chul_no']} {best_win['hr_name']} (단승 {best_win['win_pct']}%)"]
+
+    if best_jk.get("jk_win_rate", 0) >= 14.0:
+        extras_en.append(f"Top jockey {best_jk['jk_name']} ({best_jk['jk_win_rate']}%)")
+        extras_ko.append(f"상위 기수 {best_jk['jk_name']} ({best_jk['jk_win_rate']}%)")
+
+    return (
+        f"{pace_en} • {' • '.join(extras_en)}",
+        f"{pace_ko} • {' • '.join(extras_ko)}",
+    )
+
+
+def _harville_exotics(
+    runners: list[dict[str, Any]],
+    track_en: str = "Seoul",
+    track_ko: str = "서울",
+) -> dict[str, list[dict[str, Any]]]:
     """Compute top Quinella (복승), Exacta (쌍승), and Trifecta Box (삼복승) via Harville model."""
     top_pool = sorted(runners, key=lambda r: r["win_prob"], reverse=True)[:6]
     exactas = []
     quinellas_map: dict[tuple[int, int], float] = {}
+    by_no = {r["chul_no"]: r for r in top_pool}
     name_by_no = {r["chul_no"]: r["hr_name"] for r in top_pool}
 
     for i, a in enumerate(top_pool):
@@ -324,20 +366,24 @@ def _harville_exotics(runners: list[dict[str, Any]]) -> dict[str, list[dict[str,
                 tri = tuple(sorted((a["chul_no"], b["chul_no"], c["chul_no"])))
                 trifecta_map[tri] = trifecta_map.get(tri, 0.0) + p_abc
 
-    trifectas = [
-        {
-            "combo": f"{a} - {b} - {c}",
-            "horses": f"{name_by_no[a]} / {name_by_no[b]} / {name_by_no[c]}",
-            "prob": round(p * 100, 1),
-            "fair_odds": round(1.0 / max(p, 1e-4), 1),
-        }
-        for (a, b, c), p in sorted(trifecta_map.items(), key=lambda kv: kv[1], reverse=True)
-    ]
+    trifectas = []
+    for (a, b, c), p in sorted(trifecta_map.items(), key=lambda kv: kv[1], reverse=True)[:5]:
+        reason_en, reason_ko = _trifecta_reasons([by_no[a], by_no[b], by_no[c]], track_en, track_ko)
+        trifectas.append(
+            {
+                "combo": f"{a} - {b} - {c}",
+                "horses": f"{name_by_no[a]} / {name_by_no[b]} / {name_by_no[c]}",
+                "prob": round(p * 100, 1),
+                "fair_odds": round(1.0 / max(p, 1e-4), 1),
+                "reason_en": reason_en,
+                "reason_ko": reason_ko,
+            }
+        )
 
     return {
         "quinella": quinellas[:5],
         "exacta": exactas[:5],
-        "trifecta": trifectas[:5],
+        "trifecta": trifectas,
     }
 
 
@@ -680,11 +726,14 @@ def predict_race(bundle: ModelBundle, race_data: dict[str, Any]) -> dict[str, An
     for rank_i, p in enumerate(predictions, start=1):
         p["pred_rank"] = rank_i
 
-    exotics = _harville_exotics(predictions)
-    value_picks = [p for p in predictions if p["is_value"]]
-
     meet = int(race_data.get("meet", 1))
     track_info = TRACKS.get(meet, TRACKS[1])
+    exotics = _harville_exotics(
+        predictions,
+        track_en=race_data.get("track_en", track_info["name_en"]),
+        track_ko=race_data.get("track_ko", track_info["name_ko"]),
+    )
+    value_picks = [p for p in predictions if p["is_value"]]
     rc_dist = int(race_data.get("rc_dist", 1200))
     dist_ko, dist_en = get_distance_category(rc_dist)
     weather = str(race_data.get("weather", "맑음"))
