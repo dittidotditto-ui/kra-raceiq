@@ -160,11 +160,25 @@ def _normalize_entry(it: dict[str, Any], clean_date: str, meet: int, default_rc_
             break
 
     sire_name = str(
-        it.get("sireName") or it.get("buName") or it.get("sire_name") or ""
+        it.get("sireName")
+        or it.get("buName")
+        or it.get("fHrName")
+        or it.get("fatherName")
+        or it.get("hrSire")
+        or it.get("sire_name")
+        or ""
     ).strip()
 
-    # Early corner position (ord1c / ord2c) for running style (선행/선입/추입)
-    ord1c = _safe_int(it.get("ord1c") or it.get("ord2c") or it.get("ord3c"), 0)
+    # Early corner position for running style (선행/선입/추입).
+    # NOTE: KRA sprints (1000m-1200m) return "0" for ord1c/ord2c and only populate ordS1f/ord3c/ord4c!
+    # Check each candidate numerically so "0" does not short-circuit.
+    ord1c = 0
+    for key in ("ordS1f", "ord1c", "ord2c", "ord3c", "ord4c", "passOrd1c", "passOrd3c"):
+        val = _safe_int(it.get(key), 0)
+        if val > 0:
+            ord1c = val
+            break
+
     running_style = str(it.get("running_style") or "").strip()
     if not running_style and ord1c > 0:
         if ord1c <= 3:
@@ -174,7 +188,9 @@ def _normalize_entry(it: dict[str, Any], clean_date: str, meet: int, default_rc_
         else:
             running_style = "추입"
 
-    training_score = _safe_float(it.get("training_score") or it.get("trCnt"), 70.0)
+    # Training / Fitness: use trCnt/training_score if KRA provides it, else 0 so feature engine computes real fitness index
+    tr_raw = it.get("training_score") or it.get("trCnt") or it.get("trnCnt")
+    training_score = _safe_float(tr_raw, 0.0) if tr_raw not in (None, "", "0", 0) else 0.0
     rc_dist = _safe_int(it.get("rcDist") or it.get("rc_dist"), 1200)
     dist_cat_ko, dist_cat_en = get_distance_category(rc_dist)
 

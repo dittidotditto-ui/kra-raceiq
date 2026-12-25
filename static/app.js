@@ -585,7 +585,13 @@ function renderPrediction(data) {
       const factorsHtml = p.factors
         .map((f) => `<span class="factor-chip">${translateFactor(f)}</span>`)
         .join("");
-      const styleCls = p.running_style === "선행" ? "style-front" : p.running_style === "추입" ? "style-closer" : "style-stalker";
+      const styleCls = p.running_style === "선행"
+        ? "style-front"
+        : p.running_style === "추입"
+          ? "style-closer"
+          : p.running_style === "신마"
+            ? "ev-neg"
+            : "style-stalker";
       const layoffHtml = p.is_layoff_horse
         ? `<span class="layoff-badge">휴양마 ${p.days_since_last_race}${currentLang === "ko" ? "일" : "d"}</span>`
         : "";

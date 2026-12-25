@@ -157,6 +157,8 @@ class HistoricalStatsTracker:
     def __init__(self) -> None:
         # horse_key -> list of (dt, ord, dist_cat_ko, cond, ord1c_rel)
         self.horse: dict[str, list[tuple[datetime, int, str, str, float]]] = defaultdict(list)
+        self.horse_sire: dict[str, str] = {}
+        self.horse_last_weight: dict[str, float] = {}
         # sire_name -> list of (ord, dist_cat_ko)
         self.sire: dict[str, list[tuple[int, str]]] = defaultdict(list)
         self.jockey: dict[str, list[int]] = defaultdict(list)
@@ -170,13 +172,22 @@ class HistoricalStatsTracker:
         hr_key = str(row.get("hr_no") or row.get("hr_name") or "")
         h_hist = self.horse.get(hr_key, [])
         if h_hist:
-            avg_early = float(np.mean([r[4] for r in h_hist[-5:]]))
-            if avg_early <= 0.34:
+            valid_early = [r[4] for r in h_hist[-5:] if r[4] > 0]
+            if valid_early:
+                avg_early = float(np.mean(valid_early))
+                if avg_early <= 0.36:
+                    return "선행"
+                if avg_early <= 0.66:
+                    return "선입"
+                return "추입"
+            # Fallback from career finish pattern if corner positions were absent
+            avg_ord = float(np.mean([r[1] for r in h_hist[-5:]]))
+            if avg_ord <= 3.2:
                 return "선행"
-            if avg_early <= 0.67:
+            if avg_ord <= 6.2:
                 return "선입"
             return "추입"
-        return "선입"
+        return "신마"
 
     def get_entity_features(self, row: dict[str, Any]) -> dict[str, float]:
         hr_key = str(row.get("hr_no") or row.get("hr_name") or "")
@@ -298,11 +309,15 @@ class HistoricalStatsTracker:
                 early_rel = float(ord1c) / n_runners
             else:
                 st = str(row.get("running_style") or "")
-                early_rel = 0.2 if st == "선행" else (0.85 if st == "추입" else 0.5)
+                early_rel = 0.2 if st == "선행" else (0.85 if st == "추입" else (0.5 if st == "선입" else 0.0))
 
             self.horse[hr_key].append((rc_dt, ord_int, dist_cat_ko, cond, early_rel))
             if sire_key:
+                self.horse_sire[hr_key] = sire_key
                 self.sire[sire_key].append((ord_int, dist_cat_ko))
+            wg_hr_val = row.get("wg_hr")
+            if wg_hr_val is not None and not pd.isna(wg_hr_val) and float(wg_hr_val) > 200:
+                self.horse_last_weight[hr_key] = float(wg_hr_val)
             if jk_key:
                 self.jockey[jk_key].append(ord_int)
             if tr_key:
@@ -325,7 +340,25 @@ def build_race_feature_rows(
 
     ratings = np.array([float(r.get("rating") or 50.0) for r in race_entries], dtype=float)
     wg_budams = np.array([float(r.get("wg_budam") or 54.0) for r in race_entries], dtype=float)
-    train_scores = np.array([float(r.get("training_score") or 70.0) for r in race_entries], dtype=float)
+    ent_feats_list = [tracker.get_entity_features(r) for r in race_entries]
+
+    # Training / Fitness index: use explicit training_score when provided (>0),
+    # otherwise compute a real composite fitness score (40–95) from form trend,
+    # race spacing, trainer win rate, and weight stability.
+    computed_train = []
+    for r, ef in zip(race_entries, ent_feats_list):
+        raw_ts = r.get("training_score")
+        if raw_ts is not None and not pd.isna(raw_ts) and float(raw_ts) > 0:
+            computed_train.append(float(raw_ts))
+        else:
+            days = ef["days_since_last_race"]
+            spacing_bonus = 6.0 if 14 <= days <= 35 else (-8.0 if days >= 60 else 0.0)
+            form_bonus = (5.5 - ef["hr_recent3_avg_ord"]) * 3.0 if ef["hr_starts"] > 0 else 0.0
+            tr_bonus = (ef["tr_win_rate"] - 0.10) * 80.0
+            wg_pen = -min(abs(float(r.get("wg_diff") or 0.0)) * 0.6, 8.0)
+            score = float(np.clip(68.0 + spacing_bonus + form_bonus + tr_bonus + wg_pen, 45.0, 95.0))
+            computed_train.append(round(score, 1))
+    train_scores = np.array(computed_train, dtype=float)
     mean_rating = float(np.mean(ratings))
     mean_budam = float(np.mean(wg_budams))
     mean_train = float(np.mean(train_scores))
@@ -372,7 +405,7 @@ def build_race_feature_rows(
 
     rows = []
     for idx, r in enumerate(race_entries):
-        ent_feats = tracker.get_entity_features(r)
+        ent_feats = ent_feats_list[idx]
         meet = int(r.get("meet") or 1)
         track = TRACKS.get(meet, TRACKS[1])
         chul_no = int(r.get("chul_no") or (idx + 1))

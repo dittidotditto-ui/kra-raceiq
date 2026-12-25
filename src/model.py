@@ -524,14 +524,19 @@ def predict_race(bundle: ModelBundle, race_data: dict[str, Any]) -> dict[str, An
 
         feat_row = X_race.iloc[idx]
         style = resolved_styles[idx]
+        hr_key = str(entry.get("hr_no") or entry.get("hr_name") or "")
+        sire_resolved = str(entry.get("sire_name") or "").strip() or bundle.tracker.horse_sire.get(hr_key, "-")
+        wg_hr_resolved = float(entry.get("wg_hr") or 0)
+        if wg_hr_resolved <= 200 or wg_hr_resolved in (475.0, 310.0):
+            wg_hr_resolved = bundle.tracker.horse_last_weight.get(hr_key, wg_hr_resolved or 480.0)
         predictions.append(
             {
                 "chul_no": int(entry.get("chul_no") or (idx + 1)),
                 "hr_no": str(entry.get("hr_no") or ""),
                 "hr_name": str(entry.get("hr_name") or f"Horse #{idx + 1}"),
-                "sire_name": str(entry.get("sire_name") or "-"),
+                "sire_name": sire_resolved,
                 "running_style": style,
-                "running_style_en": RUNNING_STYLE_EN.get(style, style),
+                "running_style_en": RUNNING_STYLE_EN.get(style, "Debut" if style == "신마" else style),
                 "training_score": round(float(feat_row["training_score"]), 1),
                 "days_since_last_race": int(feat_row["days_since_last_race"]),
                 "is_layoff_horse": bool(feat_row["is_layoff_horse"] >= 1.0),
@@ -539,7 +544,7 @@ def predict_race(bundle: ModelBundle, race_data: dict[str, Any]) -> dict[str, An
                 "sex": str(entry.get("sex") or "수"),
                 "rating": int(entry.get("rating") or 50),
                 "wg_budam": float(entry.get("wg_budam") or 54.0),
-                "wg_hr": float(entry.get("wg_hr") or 480.0),
+                "wg_hr": round(wg_hr_resolved, 1),
                 "wg_diff": int(entry.get("wg_diff") or 0),
                 "jk_name": str(entry.get("jk_name") or "-"),
                 "tr_name": str(entry.get("tr_name") or "-"),
