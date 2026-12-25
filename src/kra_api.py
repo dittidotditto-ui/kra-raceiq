@@ -91,6 +91,8 @@ def _parse_kra_response(resp: httpx.Response) -> tuple[list[dict[str, Any]], int
         items = body.get("items", {})
         if isinstance(items, str) or not items:
             return [], total_count
+        if isinstance(items, list):
+            return items, total_count
         item = items.get("item", [])
         if isinstance(item, dict):
             return [item], total_count
@@ -120,31 +122,46 @@ def _parse_kra_response(resp: httpx.Response) -> tuple[list[dict[str, Any]], int
 
 
 def _normalize_entry(it: dict[str, Any], clean_date: str, meet: int, default_rc_no: int, idx: int) -> dict[str, Any]:
+    # Case-insensitive lookup helper so uppercase/lowercase/snake_case KRA tags all match
+    it_l = {str(k).lower(): v for k, v in it.items()}
+
+    def _get(*keys: str) -> Any:
+        for k in keys:
+            v = it_l.get(k.lower())
+            if v is not None and str(v).strip() != "":
+                return v
+        return None
+
     track = TRACKS.get(meet, TRACKS[1])
-    rc_no = _safe_int(it.get("rcNo") or it.get("rc_no"), default_rc_no)
-    chul_no = _safe_int(it.get("chulNo") or it.get("chul_no"), idx)
-    rating = _safe_int(it.get("rating"), 50)
-    wg_budam = _safe_float(it.get("wgBudam") or it.get("wg_budam"), 54.0)
-    wg_hr_raw = it.get("wgHr") or it.get("wg_hr") or ""
+    rc_no = _safe_int(_get("rcNo", "rc_no"), default_rc_no)
+    chul_no = _safe_int(_get("chulNo", "chul_no", "hrNoSeq"), idx)
+    rating = _safe_int(_get("rating"), 50)
+    wg_budam = _safe_float(_get("wgBudam", "wg_budam"), 54.0)
+    wg_hr_raw = _get("wgHr", "wg_hr") or ""
     wg_hr = _safe_float(str(wg_hr_raw).split("(")[0], 475.0 if meet != 2 else 310.0)
-    wg_diff = _safe_int(it.get("wgHrChg") or it.get("wg_diff"), 0)
+    wg_diff = _safe_int(_get("wgHrChg", "wg_diff", "wgHrDiff"), 0)
     if wg_diff == 0 and "(" in str(wg_hr_raw):
         m = re.search(r"\(([+\-]?\d+)\)", str(wg_hr_raw))
         if m:
             wg_diff = int(m.group(1))
-    win_odds = _safe_float(it.get("winOdds") or it.get("win_odds"), 0.0)
-    ord_raw = it.get("ord") or it.get("rk")
+    win_odds = _safe_float(_get("winOdds", "win_odds"), 0.0)
+    ord_raw = _get("ord", "rk", "rcOrd", "ordNo", "finishOrd", "rkNo")
     ord_int = _safe_int(ord_raw, 0)
-    rc_time = _safe_float(it.get("rcTime") or it.get("rc_time"), 0.0)
-    track_cond_raw = str(it.get("track") or it.get("track_cond") or "양호").strip()
+    # Fallback: if `rank` is a pure small integer (1..20) and `ord` wasn't found, treat it as finish rank
+    if ord_int <= 0:
+        rk_val = str(_get("rank") or "").strip()
+        if rk_val.isdigit() and 1 <= int(rk_val) <= 20:
+            ord_int = int(rk_val)
+
+    rc_time = _safe_float(_get("rcTime", "rc_time"), 0.0)
+    track_cond_raw = str(_get("track", "track_cond") or "양호").strip()
     track_cond = "양호"
     for cond_key in TRACK_CONDITION_EN:
         if cond_key in track_cond_raw:
             track_cond = cond_key
             break
 
-    # Extract moisture % (함수율) from `water`, `moisture_pct`, or inside `track` e.g. "다습(12%)"
-    moisture_pct = _safe_int(it.get("water") or it.get("moisture_pct"), -1)
+    moisture_pct = _safe_int(_get("water", "moisture_pct"), -1)
     if moisture_pct < 0:
         m_pct = re.search(r"(\d+)\s*%", track_cond_raw)
         if m_pct:
@@ -153,33 +170,24 @@ def _normalize_entry(it: dict[str, Any], clean_date: str, meet: int, default_rc_
             lo, hi = MOISTURE_RANGE_BY_COND.get(track_cond, (6, 9))
             moisture_pct = (lo + hi) // 2
 
-    weather = str(it.get("weath") or it.get("weather") or "맑음").strip()
+    weather = str(_get("weath", "weather") or "맑음").strip()
     for w_key in WEATHER_EN:
         if w_key in weather:
             weather = w_key
             break
 
     sire_name = str(
-        it.get("sireName")
-        or it.get("buName")
-        or it.get("fHrName")
-        or it.get("fatherName")
-        or it.get("hrSire")
-        or it.get("sire_name")
-        or ""
+        _get("sireName", "buName", "fHrName", "fatherName", "hrSire", "sire_name") or ""
     ).strip()
 
-    # Early corner position for running style (선행/선입/추입).
-    # NOTE: KRA sprints (1000m-1200m) return "0" for ord1c/ord2c and only populate ordS1f/ord3c/ord4c!
-    # Check each candidate numerically so "0" does not short-circuit.
     ord1c = 0
     for key in ("ordS1f", "ord1c", "ord2c", "ord3c", "ord4c", "passOrd1c", "passOrd3c"):
-        val = _safe_int(it.get(key), 0)
+        val = _safe_int(_get(key), 0)
         if val > 0:
             ord1c = val
             break
 
-    running_style = str(it.get("running_style") or "").strip()
+    running_style = str(_get("running_style") or "").strip()
     if not running_style and ord1c > 0:
         if ord1c <= 3:
             running_style = "선행"
@@ -188,10 +196,9 @@ def _normalize_entry(it: dict[str, Any], clean_date: str, meet: int, default_rc_
         else:
             running_style = "추입"
 
-    # Training / Fitness: use trCnt/training_score if KRA provides it, else 0 so feature engine computes real fitness index
-    tr_raw = it.get("training_score") or it.get("trCnt") or it.get("trnCnt")
+    tr_raw = _get("training_score", "trCnt", "trnCnt")
     training_score = _safe_float(tr_raw, 0.0) if tr_raw not in (None, "", "0", 0) else 0.0
-    rc_dist = _safe_int(it.get("rcDist") or it.get("rc_dist"), 1200)
+    rc_dist = _safe_int(_get("rcDist", "rc_dist"), 1200)
     dist_cat_ko, dist_cat_en = get_distance_category(rc_dist)
 
     return {
@@ -204,31 +211,31 @@ def _normalize_entry(it: dict[str, Any], clean_date: str, meet: int, default_rc_
         "rc_dist": rc_dist,
         "dist_cat_ko": dist_cat_ko,
         "dist_cat_en": dist_cat_en,
-        "grade": str(it.get("rank") or it.get("grade") or "국5등급").strip(),
+        "grade": str(_get("rank", "grade") or "국5등급").strip(),
         "weather": weather,
         "track_cond": track_cond,
         "moisture_pct": moisture_pct,
         "chul_no": chul_no,
-        "hr_no": str(it.get("hrNo") or it.get("hr_no") or f"KRA{meet}_{chul_no}").strip(),
-        "hr_name": str(it.get("hrName") or it.get("hr_name") or f"Horse #{chul_no}").strip(),
+        "hr_no": str(_get("hrNo", "hr_no") or f"KRA{meet}_{chul_no}").strip(),
+        "hr_name": str(_get("hrName", "hr_name") or f"Horse #{chul_no}").strip(),
         "sire_name": sire_name,
         "running_style": running_style,
         "ord1c": ord1c if ord1c > 0 else None,
         "training_score": training_score,
-        "age": _safe_int(it.get("age"), 4),
-        "sex": str(it.get("sex") or "수").strip()[:1] or "수",
+        "age": _safe_int(_get("age"), 4),
+        "sex": str(_get("sex") or "수").strip()[:1] or "수",
         "rating": rating,
         "wg_budam": wg_budam,
         "wg_hr": wg_hr,
         "wg_diff": wg_diff,
-        "jk_name": str(it.get("jkName") or it.get("jk_name") or "미정").strip(),
-        "tr_name": str(it.get("trName") or it.get("tr_name") or "미정").strip(),
-        "rc_cnt_t": _safe_int(it.get("rcCntT") or it.get("rc_cnt_t"), 0),
-        "ord1_cnt_t": _safe_int(it.get("ord1CntT") or it.get("ord1_cnt_t"), 0),
-        "ord2_cnt_t": _safe_int(it.get("ord2CntT") or it.get("ord2_cnt_t"), 0),
-        "ord3_cnt_t": _safe_int(it.get("ord3CntT") or it.get("ord3_cnt_t"), 0),
-        "rc_cnt_y": _safe_int(it.get("rcCntY") or it.get("rc_cnt_y"), 0),
-        "ord1_cnt_y": _safe_int(it.get("ord1CntY") or it.get("ord1_cnt_y"), 0),
+        "jk_name": str(_get("jkName", "jk_name") or "미정").strip(),
+        "tr_name": str(_get("trName", "tr_name") or "미정").strip(),
+        "rc_cnt_t": _safe_int(_get("rcCntT", "rc_cnt_t"), 0),
+        "ord1_cnt_t": _safe_int(_get("ord1CntT", "ord1_cnt_t"), 0),
+        "ord2_cnt_t": _safe_int(_get("ord2CntT", "ord2_cnt_t"), 0),
+        "ord3_cnt_t": _safe_int(_get("ord3CntT", "ord3_cnt_t"), 0),
+        "rc_cnt_y": _safe_int(_get("rcCntY", "rc_cnt_y"), 0),
+        "ord1_cnt_y": _safe_int(_get("ord1CntY", "ord1_cnt_y"), 0),
         "win_odds": win_odds if win_odds > 1.0 else None,
         "ord": ord_int if ord_int > 0 else None,
         "rc_time": rc_time if rc_time > 0 else None,
@@ -315,7 +322,7 @@ class KRAOpenAPIClient:
     ) -> list[dict[str, Any]]:
         all_items: list[dict[str, Any]] = []
         for page in range(1, max_pages + 1):
-            p = {**params, "numOfRows": 100, "pageNo": page, "_type": "json"}
+            p = {**params, "numOfRows": 50, "pageNo": page, "_type": "json"}
             url = self._build_url(endpoint, p)
             resp = await client.get(url)
             resp.raise_for_status()
@@ -323,7 +330,7 @@ class KRAOpenAPIClient:
             if not items:
                 break
             all_items.extend(items)
-            if len(all_items) >= total_count or len(items) < 100:
+            if len(all_items) >= total_count or len(items) < 50:
                 break
         return all_items
 
@@ -351,6 +358,7 @@ class KRAOpenAPIClient:
             "total_records_available": total_count,
             "sample_received": len(items) > 0,
             "tested_date": recent_sun,
+            "sample_keys": sorted(list(items[0].keys()))[:25] if items else [],
         }
 
     async def fetch_entry_sheet(
@@ -474,7 +482,7 @@ class KRAOpenAPIClient:
             cur += timedelta(days=1)
 
         all_rows: list[dict[str, Any]] = []
-        sem = asyncio.Semaphore(4)  # polite concurrency against data.go.kr
+        sem = asyncio.Semaphore(2)  # polite concurrency against data.go.kr
 
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             async def _fetch_one(d_str: str, m: int) -> list[dict[str, Any]]:
@@ -486,16 +494,15 @@ class KRAOpenAPIClient:
                 return_exceptions=True,
             )
 
-        first_auth_err: Exception | None = None
+        first_err: Exception | None = None
         for res in results:
             if isinstance(res, Exception):
-                # Propagate auth / key errors immediately
-                if "SERVICE_KEY" in str(res) or "KRA API error" in str(res):
-                    first_auth_err = res
+                if first_err is None:
+                    first_err = res
                 continue
             all_rows.extend(res)
 
-        if first_auth_err and not all_rows:
-            raise first_auth_err
+        if first_err and not all_rows:
+            raise first_err
 
         return all_rows, len(tasks_spec)
