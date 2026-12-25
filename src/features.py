@@ -501,18 +501,29 @@ def build_race_feature_rows(
     n_front = sum(1 for s in styles if s == "선행")
     n_stalker = sum(1 for s in styles if s == "선입")
     n_closer = sum(1 for s in styles if s == "추입")
+    n_known_pace = n_front + n_stalker + n_closer
 
-    if n_front <= 1:
+    if n_known_pace == 0:
+        pace_label = "No Pace Data (Neutral) / 전개 데이터 없음 (중립)"
+    elif n_front <= 1:
         pace_label = "Slow / Lone Speed (단독 선행 유리)"
     elif n_front >= 4:
         pace_label = "Fast / Hot Pace (하이페이스 — 추입 유리)"
     else:
         pace_label = "Balanced Pace (평균 페이스 — 선입 유리)"
 
+    # Data completeness gate (how many runners have matched historical form & style)
+    n_with_hist = sum(1 for ef in ent_feats_list if ef["hr_starts"] > 0)
+    completeness_pct = round(
+        ((n_with_hist / max(n, 1)) * 0.6 + (n_known_pace / max(n, 1)) * 0.4) * 100, 1
+    )
+
     pace_summary = {
         "n_front": n_front,
         "n_stalker": n_stalker,
         "n_closer": n_closer,
+        "n_known_pace": n_known_pace,
+        "completeness_pct": completeness_pct,
         "pace_label": pace_label,
     }
 
@@ -567,11 +578,11 @@ def build_race_feature_rows(
         is_stalker = 1.0 if style == "선입" else 0.0
         is_closer = 1.0 if style == "추입" else 0.0
 
-        # Pace interactions
+        # Pace interactions (stay neutral 0.0 when no pace data exists)
         pace_front_adv = 0.0
-        if is_front:
+        if n_known_pace > 0 and is_front:
             pace_front_adv = 1.0 if n_front <= 1 else (-1.0 if n_front >= 4 else 0.0)
-        pace_closer_adv = 1.0 if (is_closer and n_front >= 4) else 0.0
+        pace_closer_adv = 1.0 if (n_known_pace > 0 and is_closer and n_front >= 4) else 0.0
         moisture_front_inter = is_front * (1.0 if moisture_pct >= 12.0 else 0.0)
 
         # Track characteristics x Pace fit (서울/제주=선행, 부산=추입, 영천=선입)

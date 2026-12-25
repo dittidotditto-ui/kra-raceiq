@@ -226,6 +226,23 @@ select, input[type="text"], input[type="number"], input[type="password"], input[
 .ko-tag { font-size: 12px; color: var(--muted); font-weight: 500; margin-left: 6px; }
 
 .table-wrap { overflow-x: auto; }
+table.compact-mode th:nth-child(5),
+table.compact-mode td:nth-child(5),
+table.compact-mode th:nth-child(6),
+table.compact-mode td:nth-child(6),
+table.compact-mode th:nth-child(7),
+table.compact-mode td:nth-child(7),
+table.compact-mode th:nth-child(8),
+table.compact-mode td:nth-child(8),
+table.compact-mode th:nth-child(9),
+table.compact-mode td:nth-child(9),
+table.compact-mode th:nth-child(14),
+table.compact-mode td:nth-child(14) {
+  display: none;
+}
+table.compact-mode tbody tr:nth-child(n+6) {
+  display: none;
+}
 .quick-odds-bar {
   display: flex;
   align-items: center;

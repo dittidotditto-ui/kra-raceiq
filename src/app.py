@@ -29,6 +29,7 @@ from .demo_data import TRACK_CONDITION_EN, TRACKS, generate_demo_dataset
 from .kra_api import KRAOpenAPIClient, get_upcoming_kra_dates
 from .model import ModelBundle, load_or_train_model, predict_race, train_model
 from .storage import (
+    get_graded_predictions,
     get_history_stats,
     get_saved_api_key,
     init_db,
@@ -36,6 +37,7 @@ from .storage import (
     load_real_history_df,
     log_sync,
     save_config,
+    save_prediction_log,
     upsert_race_results,
 )
 
@@ -48,6 +50,7 @@ _state: dict[str, Any] = {
     "live_races": [],
     "active_race_mode": "demo",  # "live" or "demo"
     "syncing": False,
+    "using_cached_races": False,
     "auto_sync_task": None,
 }
 
@@ -298,9 +301,50 @@ def get_status() -> dict[str, Any]:
         "auto_sync_enabled": bool(cfg.get("auto_sync_enabled", False)),
         "active_race_mode": _state["active_race_mode"],
         "syncing": bool(_state["syncing"]),
+        "using_cached_races": bool(_state["using_cached_races"]),
         "live_races_count": len(_state["live_races"]),
         "upcoming_kra_dates": get_upcoming_kra_dates(days_ahead=14),
+        "graded_predictions": get_graded_predictions(limit=20),
     }
+
+
+@app.post("/api/kra/refresh-morning")
+async def refresh_morning_racecards(req: SaveKeyRequest) -> dict[str, Any]:
+    """
+    Stage 2 (Race-Morning Refresh): Refresh today's live racecards for scratches,
+    track condition, and moisture without re-syncing 45 days of historical results.
+    Keeps last valid cached racecards if KRA API is slow or returns empty.
+    """
+    key = req.service_key.strip() or get_saved_api_key()
+    if not key:
+        raise HTTPException(status_code=400, detail="Missing KRA API key.")
+    client = KRAOpenAPIClient(service_key=key)
+    for d_info in get_upcoming_kra_dates(days_ahead=7)[:3]:
+        try:
+            sched = await client.fetch_day_schedule(rc_date=d_info["rc_date"], meet=None)
+            if sched:
+                _state["live_races"] = sched
+                _state["active_race_mode"] = "live"
+                _state["using_cached_races"] = False
+                return {
+                    "status": "refreshed",
+                    "rc_date": d_info["rc_date"],
+                    "count": len(sched),
+                    "using_cached": False,
+                }
+        except Exception:
+            continue
+
+    # Operational stability: keep last valid cached data instead of blanking the screen
+    if _state["live_races"]:
+        _state["using_cached_races"] = True
+        return {
+            "status": "cached_fallback",
+            "count": len(_state["live_races"]),
+            "using_cached": True,
+            "message": "KRA API returned no fresh update; keeping last valid cached racecards.",
+        }
+    raise HTTPException(status_code=502, detail="Could not refresh KRA racecards and no cache available.")
 
 
 @app.post("/api/config/key")
@@ -411,7 +455,9 @@ def predict_listed_race(race_id: str) -> dict[str, Any]:
     for pool in (_state["live_races"], _state["demo_races"]):
         for race in pool:
             if race["race_id"] == race_id:
-                return predict_race(bundle, race)
+                res = predict_race(bundle, race)
+                save_prediction_log(res)
+                return res
     raise HTTPException(status_code=404, detail=f"Race {race_id} not found.")
 
 

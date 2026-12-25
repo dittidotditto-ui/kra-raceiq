@@ -171,6 +171,22 @@ def init_db() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS prediction_logs (
+                race_id TEXT PRIMARY KEY,
+                rc_date TEXT NOT NULL,
+                meet INTEGER NOT NULL,
+                track_ko TEXT,
+                rc_no INTEGER NOT NULL,
+                pick1_no INTEGER,
+                pick1_name TEXT,
+                pick1_win_pct REAL,
+                top3_nos TEXT,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
         conn.commit()
 
 
@@ -285,3 +301,118 @@ def get_saved_api_key() -> str:
     if env_key:
         return env_key
     return str(load_config().get("kra_api_key", "")).strip()
+
+
+def save_prediction_log(pred_payload: dict[str, Any]) -> None:
+    """Persist a live race prediction snapshot so it can be graded once actual results arrive."""
+    race = pred_payload.get("race", {})
+    if race.get("source") == "demo":
+        return
+    preds = pred_payload.get("predictions", [])
+    if not preds:
+        return
+    init_db()
+    top1 = preds[0]
+    top3_nos = ",".join(str(p["chul_no"]) for p in preds[:3])
+    with closing(_get_conn()) as conn:
+        conn.execute(
+            """
+            INSERT INTO prediction_logs (
+                race_id, rc_date, meet, track_ko, rc_no,
+                pick1_no, pick1_name, pick1_win_pct, top3_nos, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(race_id) DO UPDATE SET
+                pick1_no=excluded.pick1_no,
+                pick1_name=excluded.pick1_name,
+                pick1_win_pct=excluded.pick1_win_pct,
+                top3_nos=excluded.top3_nos,
+                created_at=excluded.created_at
+            """,
+            (
+                str(race.get("race_id", "")),
+                str(race.get("rc_date", "")),
+                int(race.get("meet", 1)),
+                str(race.get("track_ko", "")),
+                int(race.get("rc_no", 1)),
+                int(top1["chul_no"]),
+                str(top1["hr_name"]),
+                float(top1["win_pct"]),
+                top3_nos,
+                datetime.now().isoformat(timespec="seconds"),
+            ),
+        )
+        conn.commit()
+
+
+def get_graded_predictions(limit: int = 30) -> dict[str, Any]:
+    """Compare logged live predictions against actual finished KRA race results in SQLite."""
+    init_db()
+    with closing(_get_conn()) as conn:
+        logs = conn.execute(
+            "SELECT * FROM prediction_logs ORDER BY rc_date DESC, meet ASC, rc_no DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+
+        graded_rows: list[dict[str, Any]] = []
+        n_graded = 0
+        n_win_hits = 0
+        n_place_hits = 0
+        staked = 0.0
+        returned = 0.0
+
+        for log in logs:
+            race_id = log["race_id"]
+            res_rows = conn.execute(
+                "SELECT chul_no, hr_name, ord, win_odds FROM race_results WHERE race_id = ? ORDER BY ord ASC",
+                (race_id,),
+            ).fetchall()
+            if not res_rows:
+                graded_rows.append(
+                    {
+                        "race_id": race_id,
+                        "rc_date": log["rc_date"],
+                        "track_ko": log["track_ko"],
+                        "rc_no": log["rc_no"],
+                        "pick1": f"#{log['pick1_no']} {log['pick1_name']} ({log['pick1_win_pct']}%)",
+                        "actual_winner": None,
+                        "pick1_ord": None,
+                        "status": "pending",
+                    }
+                )
+                continue
+
+            winner = res_rows[0]
+            pick1_row = next((r for r in res_rows if int(r["chul_no"]) == int(log["pick1_no"])), None)
+            pick1_ord = int(pick1_row["ord"]) if pick1_row else None
+            n_graded += 1
+            hit_win = pick1_ord == 1
+            hit_place = pick1_ord is not None and pick1_ord <= 3
+            if hit_win:
+                n_win_hits += 1
+            if hit_place:
+                n_place_hits += 1
+            if pick1_row and pick1_row["win_odds"] and float(pick1_row["win_odds"]) > 1.0:
+                staked += 1.0
+                if hit_win:
+                    returned += float(pick1_row["win_odds"])
+
+            graded_rows.append(
+                {
+                    "race_id": race_id,
+                    "rc_date": log["rc_date"],
+                    "track_ko": log["track_ko"],
+                    "rc_no": log["rc_no"],
+                    "pick1": f"#{log['pick1_no']} {log['pick1_name']} ({log['pick1_win_pct']}%)",
+                    "actual_winner": f"#{winner['chul_no']} {winner['hr_name']}",
+                    "pick1_ord": pick1_ord,
+                    "status": "win" if hit_win else ("place" if hit_place else "miss"),
+                }
+            )
+
+    return {
+        "graded_count": n_graded,
+        "win_hit_pct": round(n_win_hits / max(n_graded, 1) * 100, 1) if n_graded else None,
+        "place_hit_pct": round(n_place_hits / max(n_graded, 1) * 100, 1) if n_graded else None,
+        "roi_pct": round((returned - staked) / staked * 100, 1) if staked > 0 else None,
+        "rows": graded_rows,
+    }

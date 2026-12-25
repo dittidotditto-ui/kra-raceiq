@@ -4,6 +4,7 @@ let currentPrediction = null;
 let currentRacePayload = null;
 let lastStatusData = null;
 let currentLang = localStorage.getItem("kra_lang") || "en";
+let compactMode = false;
 
 const I18N = {
   en: {
@@ -27,6 +28,23 @@ const I18N = {
     table_title: "Runner Win & Top-3 Probabilities",
     table_sub: "Sorted by predicted win probability. Positive EV (≥ 1.10) highlights potential value picks vs market odds.",
     btn_whatif: "Edit / What-If Simulation",
+    btn_compact: "📱 Compact Top-5",
+    btn_compact_off: "📋 Full Table",
+    btn_morning_refresh: "☀️ Race-Morning Refresh (Entries/Track)",
+    diag_track_title: "By-Track Validation Performance & ROI (Held-Out OOF)",
+    diag_track_desc: "Chronological out-of-fold validation split (last 20% of dates). Dedicated Jeju model vs. Thoroughbred model.",
+    th_track: "Track",
+    th_races: "Val Races",
+    th_win_hit: "Top-1 Win %",
+    th_place_hit: "Top-1 Place %",
+    th_roi: "Flat-Bet ROI",
+    th_logloss: "LogLoss",
+    diag_grade_title: "Automated Live Prediction vs. Actual Result Log",
+    th_date: "Date",
+    th_race: "Race",
+    th_pick1: "Predicted #1",
+    th_actual: "Actual Winner",
+    th_result: "Result",
     quick_odds_label: "⚡ Quick Live Odds (Gate 1 → N):",
     quick_odds_ph: "Type or paste win odds in gate order (e.g. 2.4 5.8 11.2 4.5 ...)",
     btn_apply_odds: "Apply Live Odds",
@@ -153,6 +171,23 @@ const I18N = {
     table_title: "출주마 단승·연승(Top-3) 예측 확률",
     table_sub: "예측 우승 확률 순으로 정렬됩니다. 기대값(EV ≥ 1.10)은 배당 대비 가치가 높은 추천마를 표시합니다.",
     btn_whatif: "조건 수정 / 시뮬레이션",
+    btn_compact: "📱 모바일 Top-5 요약",
+    btn_compact_off: "📋 전체 표 보기",
+    btn_morning_refresh: "☀️ 당일 아침 새로고침 (출전표·주로)",
+    diag_track_title: "경마장별 검증 적중률 및 ROI (OOF 백테스트)",
+    diag_track_desc: "최근 20% 기간의 미래 누수 없는 검증 결과입니다. 제주 전용 모델과 서울·부경·영천 서러브레드 모델을 분리 학습합니다.",
+    th_track: "경마장",
+    th_races: "검증 경주",
+    th_win_hit: "1순위 단승 %",
+    th_place_hit: "1순위 연승 %",
+    th_roi: "균등베팅 ROI",
+    th_logloss: "LogLoss",
+    diag_grade_title: "실시간 예측 vs 실제 경주 결과 자동 채점 기록",
+    th_date: "일자",
+    th_race: "경주",
+    th_pick1: "모델 1순위 예측",
+    th_actual: "실제 우승마",
+    th_result: "채점 결과",
     quick_odds_label: "⚡ 실시간 단승 배당 입력 (1번~N번):",
     quick_odds_ph: "게이트 순으로 단승 배당 입력 (예: 2.4 5.8 11.2 4.5 ...)",
     btn_apply_odds: "배당 반영",
@@ -372,8 +407,8 @@ function renderStatus(statusData) {
 
   document.getElementById("model-status-pill").textContent =
     currentLang === "ko"
-      ? `단승 ${m.top1_win_accuracy}% | 연승 ${m.top1_place_accuracy}%`
-      : `Win ${m.top1_win_accuracy}% | Place ${m.top1_place_accuracy}%`;
+      ? `OOF검증(${m.val_races}R): 단승 ${m.top1_win_accuracy}% | 연승 ${m.top1_place_accuracy}%`
+      : `OOF Val (${m.val_races}R): Win ${m.top1_win_accuracy}% | Place ${m.top1_place_accuracy}%`;
 
   const keyBadge = document.getElementById("key-saved-badge");
   if (keyBadge) {
@@ -455,6 +490,69 @@ function renderStatus(statusData) {
       </div>`
     )
     .join("");
+
+  // By-Track Performance & ROI Table
+  const btBody = document.getElementById("by-track-tbody");
+  if (btBody) {
+    const btRows = m.by_track || [];
+    btBody.innerHTML = btRows.length
+      ? btRows
+          .map((row) => {
+            const roiStr = row.roi_pct !== null && row.roi_pct !== undefined
+              ? `${row.roi_pct >= 0 ? "+" : ""}${row.roi_pct}%`
+              : "-";
+            const roiColor = row.roi_pct > 0 ? "#4ade80" : row.roi_pct < 0 ? "#fca5a5" : "var(--muted)";
+            return `
+              <tr>
+                <td><strong>${currentLang === "ko" ? row.track_ko : `${row.track_en} (${row.track_ko})`}</strong></td>
+                <td>${row.races}</td>
+                <td><strong>${row.win_pct}%</strong></td>
+                <td>${row.place_pct}%</td>
+                <td style="color:${roiColor};font-weight:700">${roiStr}</td>
+                <td>${row.log_loss}</td>
+              </tr>`;
+          })
+          .join("")
+      : `<tr><td colspan="6" class="muted">-</td></tr>`;
+  }
+
+  // Automated Prediction vs Actual Result Grading Log
+  const gp = statusData.graded_predictions || { graded_count: 0, rows: [] };
+  const gSummary = document.getElementById("grading-summary-text");
+  if (gSummary) {
+    gSummary.textContent = gp.graded_count > 0
+      ? (currentLang === "ko"
+          ? `자동 채점 완료 ${gp.graded_count}경주 • 단승 적중 ${gp.win_hit_pct}% • 연승 적중 ${gp.place_hit_pct}%`
+          : `Graded ${gp.graded_count} live races • Win Hit ${gp.win_hit_pct}% • Place Hit ${gp.place_hit_pct}%`)
+      : (currentLang === "ko"
+          ? "실제 경주를 조회하면 자동으로 예측이 기록되며, 경주 종료 후 동기화 시 실제 결과와 자동 채점됩니다."
+          : "Live race predictions are logged automatically and graded once finished results are synced.");
+  }
+  const gBody = document.getElementById("grading-tbody");
+  if (gBody) {
+    gBody.innerHTML = gp.rows && gp.rows.length
+      ? gp.rows
+          .map((r) => {
+            const stBadge =
+              r.status === "win"
+                ? `<span class="ev-badge ev-pos">WIN (1착)</span>`
+                : r.status === "place"
+                  ? `<span class="ev-badge ev-mid">PLACE (${r.pick1_ord}착)</span>`
+                  : r.status === "miss"
+                    ? `<span class="ev-badge ev-neg">MISS (${r.pick1_ord || "-"}착)</span>`
+                    : `<span class="ev-badge ev-neg">${currentLang === "ko" ? "경기 대기" : "Pending"}</span>`;
+            return `
+              <tr>
+                <td>${r.rc_date}</td>
+                <td>${r.track_ko} R${r.rc_no}</td>
+                <td>${r.pick1}</td>
+                <td>${r.actual_winner || "-"}</td>
+                <td>${stBadge}</td>
+              </tr>`;
+          })
+          .join("")
+      : `<tr><td colspan="5" class="muted">${currentLang === "ko" ? "아직 기록된 실시간 예측이 없습니다." : "No live predictions logged yet."}</td></tr>`;
+  }
 
   document.getElementById("training-summary").innerHTML = `
     <div class="summary-item"><div class="kpi-label">${t("sum_source")}</div><strong>${isReal ? t("sum_source_real") : t("sum_source_demo")}</strong></div>
@@ -565,12 +663,26 @@ function renderPrediction(data) {
       <span class="meta-chip">${weatherChip}</span>
       <span class="meta-chip">${trackChip}</span>
       <span class="meta-chip">${race.n_runners} ${t("runners_unit")}</span>
+      <span class="meta-chip" style="border-color:#3b82f6;color:#93c5fd">${race.model_used || "KRA Model"}</span>
     </div>
     <div class="track-char-line">
       <span><strong>${currentLang === "ko" ? "주로 특성:" : "Track Characteristics:"}</strong> ${trackCharText}</span>
       <span><strong>${currentLang === "ko" ? "전개 분석:" : "Pace Analysis:"}</strong> ${pace.pace_label} (선행 ${pace.n_front} • 선입 ${pace.n_stalker} • 추입 ${pace.n_closer})</span>
     </div>
   `;
+
+  // Data Completeness / Low-Confidence Gate Banner
+  const confEl = document.getElementById("confidence-banner");
+  if (confEl) {
+    if (race.confidence_level === "low") {
+      confEl.innerHTML = currentLang === "ko"
+        ? `<div><strong>⚠️ 예측 신뢰도 낮음 (데이터 충족률 ${race.completeness_pct}%):</strong> 신마 비중이 높거나 과거 성적이 아직 동기화되지 않았습니다. 보수적 EV 기준(≥ ${race.ev_threshold})이 자동 적용됩니다.</div>`
+        : `<div><strong>⚠️ Low Prediction Confidence (Data Completeness ${race.completeness_pct}%):</strong> Mostly debut runners or history sync incomplete. Conservative EV threshold (≥ ${race.ev_threshold}) applied automatically.</div>`;
+      confEl.classList.remove("hidden");
+    } else {
+      confEl.classList.add("hidden");
+    }
+  }
 
   document.getElementById("kpi-grid").innerHTML = `
     <div class="kpi-card">
@@ -764,6 +876,40 @@ async function init() {
 
   document.getElementById("btn-go-kra").addEventListener("click", () => switchTab("kra-api"));
   document.getElementById("btn-edit-race").addEventListener("click", () => switchTab("upload"));
+  document.getElementById("btn-compact-view").addEventListener("click", () => {
+    compactMode = !compactMode;
+    document.getElementById("pred-table").classList.toggle("compact-mode", compactMode);
+    document.getElementById("btn-compact-view").textContent = compactMode ? t("btn_compact_off") : t("btn_compact");
+  });
+
+  const morningBtn = document.getElementById("btn-morning-refresh");
+  if (morningBtn) {
+    morningBtn.addEventListener("click", async () => {
+      hideMsg("sync-msg");
+      morningBtn.disabled = true;
+      try {
+        const res = await fetchJSON("/api/kra/refresh-morning", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ service_key: document.getElementById("kra-key").value.trim() }),
+        });
+        showMsg(
+          "sync-msg",
+          res.using_cached
+            ? (currentLang === "ko" ? "⚠️ KRA 응답 지연 — 기존 정상 캐시 경주표를 유지합니다." : res.message)
+            : (currentLang === "ko"
+                ? `당일 경주표 ${res.count}건(${res.rc_date}) 새로고침 완료!`
+                : `Refreshed ${res.count} racecards for ${res.rc_date}!`),
+          !res.using_cached
+        );
+        await refreshAll();
+      } catch (err) {
+        showMsg("sync-msg", err.message);
+      } finally {
+        morningBtn.disabled = false;
+      }
+    });
+  }
 
   document.querySelectorAll("#track-filter .pill").forEach((btn) =>
     btn.addEventListener("click", () => {

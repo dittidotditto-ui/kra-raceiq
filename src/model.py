@@ -242,6 +242,15 @@ class ModelBundle:
     metrics: dict[str, Any]
     feature_importances: list[dict[str, Any]]
     training_summary: dict[str, Any]
+    # Dedicated track-group models (Jeju pony vs. Thoroughbred Seoul/Busan/Yeongcheon)
+    jeju_win_model: RaceSoftmaxModel | None = None
+    jeju_top3_model: LogisticTop3Model | None = None
+    jeju_fund_win_model: RaceSoftmaxModel | None = None
+    jeju_fund_top3_model: LogisticTop3Model | None = None
+    tb_win_model: RaceSoftmaxModel | None = None
+    tb_top3_model: LogisticTop3Model | None = None
+    tb_fund_win_model: RaceSoftmaxModel | None = None
+    tb_fund_top3_model: LogisticTop3Model | None = None
 
 
 def _brier_score(y_true: np.ndarray, y_prob: np.ndarray) -> float:
@@ -520,24 +529,102 @@ def train_model(
     top1_in_top3 = 0
     top3_overlap_sum = 0.0
     n_val_races = 0
+    total_staked = 0.0
+    total_returned = 0.0
+    winning_odds_list: list[float] = []
+
+    by_track_acc: dict[int, dict[str, Any]] = {}
+    by_month_acc: dict[str, dict[str, Any]] = {}
 
     for _, grp in meta_val.groupby("race_id", sort=False):
         pick_idx = grp["pred_win"].idxmax()
         actual_ord = int(meta_val.loc[pick_idx, "ord"])
-        if actual_ord == 1:
+        meet_i = int(grp["meet"].iloc[0])
+        ym = str(grp["rc_date"].iloc[0])[:6]
+        pick_odds = meta_val.loc[pick_idx, "win_odds"]
+        has_odds = pick_odds is not None and not pd.isna(pick_odds) and float(pick_odds) > 1.0
+        odds_f = float(pick_odds) if has_odds else 0.0
+
+        is_hit = 1 if actual_ord == 1 else 0
+        is_place = 1 if actual_ord <= 3 else 0
+        if is_hit:
             top1_hits += 1
-        if actual_ord <= 3:
+            if has_odds:
+                winning_odds_list.append(odds_f)
+        if is_place:
             top1_in_top3 += 1
+        if has_odds:
+            total_staked += 1.0
+            if is_hit:
+                total_returned += odds_f
 
         pred_top3_idxs = set(grp.nlargest(3, "pred_top3").index.tolist())
         actual_top3_idxs = set(grp[grp["ord"] <= 3].index.tolist())
         top3_overlap_sum += len(pred_top3_idxs & actual_top3_idxs) / 3.0
         n_val_races += 1
 
+        # Per-track accumulation
+        bt = by_track_acc.setdefault(
+            meet_i,
+            {"races": 0, "wins": 0, "places": 0, "staked": 0.0, "returned": 0.0, "y": [], "p": []},
+        )
+        bt["races"] += 1
+        bt["wins"] += is_hit
+        bt["places"] += is_place
+        if has_odds:
+            bt["staked"] += 1.0
+            if is_hit:
+                bt["returned"] += odds_f
+        bt["y"].extend(grp["is_win"].to_list())
+        bt["p"].extend(grp["pred_win"].to_list())
+
+        # Monthly trend accumulation
+        bm = by_month_acc.setdefault(ym, {"races": 0, "wins": 0, "places": 0, "y": [], "p": []})
+        bm["races"] += 1
+        bm["wins"] += is_hit
+        bm["places"] += is_place
+        bm["y"].extend(grp["is_win"].to_list())
+        bm["p"].extend(grp["pred_win"].to_list())
+
     y_win_val = meta_val["is_win"].to_numpy(dtype=float)
     y_top3_val = meta_val["is_top3"].to_numpy(dtype=float)
 
+    by_track_metrics = []
+    for m_id in sorted(by_track_acc.keys()):
+        d = by_track_acc[m_id]
+        tr = TRACKS.get(m_id, {"name_en": f"Track {m_id}", "name_ko": str(m_id)})
+        roi = round(((d["returned"] - d["staked"]) / d["staked"]) * 100, 1) if d["staked"] > 0 else None
+        by_track_metrics.append(
+            {
+                "meet": m_id,
+                "track_en": tr["name_en"],
+                "track_ko": tr["name_ko"],
+                "races": d["races"],
+                "win_pct": round(d["wins"] / max(d["races"], 1) * 100, 1),
+                "place_pct": round(d["places"] / max(d["races"], 1) * 100, 1),
+                "roi_pct": roi,
+                "log_loss": round(_binary_log_loss(np.array(d["y"], dtype=float), np.array(d["p"], dtype=float)), 4),
+            }
+        )
+
+    monthly_trend = []
+    for ym in sorted(by_month_acc.keys()):
+        d = by_month_acc[ym]
+        monthly_trend.append(
+            {
+                "month": f"{ym[:4]}-{ym[4:6]}" if len(ym) == 6 else ym,
+                "races": d["races"],
+                "win_pct": round(d["wins"] / max(d["races"], 1) * 100, 1),
+                "place_pct": round(d["places"] / max(d["races"], 1) * 100, 1),
+                "log_loss": round(_binary_log_loss(np.array(d["y"], dtype=float), np.array(d["p"], dtype=float)), 4),
+            }
+        )
+
+    roi_overall = round(((total_returned - total_staked) / total_staked) * 100, 1) if total_staked > 0 else None
+    avg_win_odds = round(float(np.mean(winning_odds_list)), 2) if winning_odds_list else None
+
     metrics = {
+        "eval_type": "Held-out chronological validation (last 20% of dates)",
         "val_races": n_val_races,
         "top1_win_accuracy": round(top1_hits / max(n_val_races, 1) * 100, 1),
         "top1_place_accuracy": round(top1_in_top3 / max(n_val_races, 1) * 100, 1),
@@ -545,6 +632,10 @@ def train_model(
         "win_brier_score": round(_brier_score(y_win_val, val_win_probs), 4),
         "win_log_loss": round(_binary_log_loss(y_win_val, val_win_probs), 4),
         "top3_brier_score": round(_brier_score(y_top3_val, val_top3_probs), 4),
+        "flat_bet_roi_pct": roi_overall,
+        "avg_winning_odds": avg_win_odds,
+        "by_track": by_track_metrics,
+        "monthly_trend": monthly_trend,
     }
 
     feature_importances = _compute_permutation_importance(
@@ -570,6 +661,29 @@ def train_model(
         X_full, y_top3_full
     )
 
+    # Train dedicated Jeju (meet == 2) vs. Thoroughbred (meet != 2) models
+    # so Jeju pony weights/distances/speed profiles are never distorted by Seoul/Busan data.
+    jeju_mask = meta_df["meet"] == 2
+    tb_mask = meta_df["meet"] != 2
+
+    def _fit_subset(mask: pd.Series) -> tuple[RaceSoftmaxModel | None, LogisticTop3Model | None, RaceSoftmaxModel | None, LogisticTop3Model | None]:
+        if int(meta_df.loc[mask, "race_id"].nunique()) < 15:
+            return None, None, None, None
+        xs = X_full[mask.to_numpy()].reset_index(drop=True)
+        rs = race_ids_full[mask.to_numpy()].reset_index(drop=True)
+        yw = y_win_full[mask.to_numpy()].reset_index(drop=True)
+        yt = y_top3_full[mask.to_numpy()].reset_index(drop=True)
+        wm = RaceSoftmaxModel(feature_cols=FEATURE_COLUMNS).fit(xs, rs, yw)
+        wm.temperature_ = cal_t_full
+        tm = LogisticTop3Model(feature_cols=FEATURE_COLUMNS).fit(xs, yt)
+        fwm = RaceSoftmaxModel(feature_cols=FUNDAMENTAL_FEATURE_COLUMNS).fit(xs, rs, yw)
+        fwm.temperature_ = max(cal_t_fund, 1.4)
+        ftm = LogisticTop3Model(feature_cols=FUNDAMENTAL_FEATURE_COLUMNS).fit(xs, yt)
+        return wm, tm, fwm, ftm
+
+    j_wm, j_tm, j_fwm, j_ftm = _fit_subset(jeju_mask)
+    tb_wm, tb_tm, tb_fwm, tb_ftm = _fit_subset(tb_mask)
+
     covered_meets = sorted({int(m) for m in meta_df["meet"].unique() if int(m) in TRACKS})
     tracks_covered = [f"{TRACKS[m]['name_en']} ({TRACKS[m]['name_ko']})" for m in covered_meets] or [
         "Seoul (서울)", "Busan-Gyeongnam (부경)", "Jeju (제주)"
@@ -580,8 +694,10 @@ def train_model(
         "total_races": int(meta_df["race_id"].nunique()),
         "total_entries": int(len(meta_df)),
         "tracks_covered": tracks_covered,
+        "dedicated_jeju_model": j_wm is not None,
+        "dedicated_thoroughbred_model": tb_wm is not None,
         "date_range": f"{unique_dates[0]} ~ {unique_dates[-1]}",
-        "model_type": "Benter Dual-Stage Race Softmax (Fundamental + Market Odds) & L2 Top-3",
+        "model_type": "Track-Specialized Benter Dual-Stage Softmax (Dedicated Jeju + Thoroughbred)",
     }
 
     bundle = ModelBundle(
@@ -593,6 +709,14 @@ def train_model(
         metrics=metrics,
         feature_importances=feature_importances,
         training_summary=training_summary,
+        jeju_win_model=j_wm,
+        jeju_top3_model=j_tm,
+        jeju_fund_win_model=j_fwm,
+        jeju_fund_top3_model=j_ftm,
+        tb_win_model=tb_wm,
+        tb_top3_model=tb_tm,
+        tb_fund_win_model=tb_fwm,
+        tb_fund_top3_model=tb_ftm,
     )
 
     if save:
@@ -631,22 +755,38 @@ def predict_race(bundle: ModelBundle, race_data: dict[str, Any]) -> dict[str, An
 
     X_race, resolved_styles, pace_summary = build_race_feature_rows(entries, bundle.tracker)
 
-    # Use Market-Combined model when live odds exist; use Fundamental model when pre-betting odds are absent
+    # Route to dedicated Jeju model (meet==2) or Thoroughbred model (Seoul/Busan/Yeongcheon)
+    meet_val = int(race_data.get("meet", 1))
     valid_odds = [
         float(e["win_odds"])
         for e in entries
         if e.get("win_odds") is not None and not pd.isna(e.get("win_odds")) and float(e["win_odds"]) > 1.0
     ]
     has_live_odds = len(set(valid_odds)) >= 2
-    if has_live_odds:
-        win_probs = bundle.win_model.predict_race_probs(X_race)
-        raw_top3 = bundle.top3_model.predict_probs(X_race)
+
+    if meet_val == 2 and getattr(bundle, "jeju_win_model", None) is not None:
+        m_win = bundle.jeju_win_model if has_live_odds else bundle.jeju_fund_win_model
+        m_top3 = bundle.jeju_top3_model if has_live_odds else bundle.jeju_fund_top3_model
+        model_used = "Dedicated Jeju Model" + (" (+Live Odds)" if has_live_odds else " (Fundamental)")
+    elif meet_val != 2 and getattr(bundle, "tb_win_model", None) is not None:
+        m_win = bundle.tb_win_model if has_live_odds else bundle.tb_fund_win_model
+        m_top3 = bundle.tb_top3_model if has_live_odds else bundle.tb_fund_top3_model
+        model_used = "Dedicated Thoroughbred Model" + (" (+Live Odds)" if has_live_odds else " (Fundamental)")
     else:
-        win_probs = bundle.fundamental_win_model.predict_race_probs(X_race)
-        raw_top3 = bundle.fundamental_top3_model.predict_probs(X_race)
+        m_win = bundle.win_model if has_live_odds else bundle.fundamental_win_model
+        m_top3 = bundle.top3_model if has_live_odds else bundle.fundamental_top3_model
+        model_used = "Unified KRA Model" + (" (+Live Odds)" if has_live_odds else " (Fundamental)")
+
+    win_probs = m_win.predict_race_probs(X_race)
+    raw_top3 = m_top3.predict_probs(X_race)
     top3_probs = _normalize_top3_probs(raw_top3, len(entries))
-    # Guarantee mathematical consistency: a horse's Top-3 probability is always >= its Win probability
     top3_probs = np.maximum(top3_probs, np.minimum(win_probs * 1.15, 0.98))
+
+    # Data completeness & uncertainty-adjusted EV threshold
+    completeness_pct = float(pace_summary.get("completeness_pct", 100.0))
+    missing_rate = max(0.0, 1.0 - completeness_pct / 100.0)
+    ev_threshold = round(1.10 + 0.15 * missing_rate, 2)
+    confidence_level = "high" if completeness_pct >= 65 else ("medium" if completeness_pct >= 35 else "low")
 
     predictions: list[dict[str, Any]] = []
     for idx, entry in enumerate(entries):
@@ -710,7 +850,7 @@ def predict_race(bundle: ModelBundle, race_data: dict[str, Any]) -> dict[str, An
                 "ev": ev,
                 "edge_pct": edge_pct,
                 "kelly_pct": kelly_pct,
-                "is_value": bool(ev is not None and ev >= 1.10 and wp >= 0.08),
+                "is_value": bool(ev is not None and ev >= ev_threshold and wp >= 0.08),
                 "hr_starts": int(feat_row["hr_starts"]),
                 "hr_wins": int(entry.get("ord1_cnt_t") or 0),
                 "hr_win_rate": round(float(feat_row["hr_win_rate"]) * 100, 1),
@@ -758,6 +898,10 @@ def predict_race(bundle: ModelBundle, race_data: dict[str, Any]) -> dict[str, An
             "track_cond_en": TRACK_CONDITION_EN.get(track_cond, track_cond),
             "moisture_pct": int(race_data.get("moisture_pct", X_race["moisture_pct"].iloc[0])),
             "pace_summary": pace_summary,
+            "model_used": model_used,
+            "completeness_pct": completeness_pct,
+            "confidence_level": confidence_level,
+            "ev_threshold": ev_threshold,
             "n_runners": len(predictions),
             "source": race_data.get("source", "demo"),
         },

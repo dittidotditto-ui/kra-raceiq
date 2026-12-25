@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>KRA RaceIQ — Korean Horse Racing Prediction System</title>
-  <link rel="stylesheet" href="/static/styles.css?v=13" />
+  <link rel="stylesheet" href="/static/styles.css?v=16" />
 </head>
 <body>
   <div class="app-shell">
@@ -58,6 +58,7 @@
 
       <!-- Race Summary Banner -->
       <div id="race-banner" class="race-banner"></div>
+      <div id="confidence-banner" class="notice-banner hidden"></div>
 
       <!-- KPI Cards -->
       <div class="kpi-grid" id="kpi-grid"></div>
@@ -69,8 +70,9 @@
             <h2 data-i18n="table_title">Runner Win &amp; Top-3 Probabilities</h2>
             <p class="muted" data-i18n="table_sub">Sorted by predicted win probability. Positive EV (≥ 1.10) highlights potential value picks vs market odds.</p>
           </div>
-          <div class="table-actions">
-            <button id="btn-edit-race" class="btn btn-outline" data-i18n="btn_whatif">Edit / What-If Simulation</button>
+          <div class="table-actions row-gap">
+            <button id="btn-compact-view" class="btn btn-secondary btn-sm" data-i18n="btn_compact">📱 Compact Top-5</button>
+            <button id="btn-edit-race" class="btn btn-outline btn-sm" data-i18n="btn_whatif">Edit / What-If Simulation</button>
           </div>
         </div>
         <form id="quick-odds-form" class="quick-odds-bar">
@@ -163,6 +165,7 @@
             <button class="btn btn-primary btn-sync" data-days="7" type="button" data-i18n="btn_sync_7">Sync Today &amp; Last 7 Days</button>
             <button class="btn btn-secondary btn-sync" data-days="30" type="button" data-i18n="btn_sync_30">Sync Last 30 Days</button>
             <button class="btn btn-secondary btn-sync" data-days="90" type="button" data-i18n="btn_sync_90">Sync Last 90 Days (Initial)</button>
+            <button id="btn-morning-refresh" class="btn btn-outline" type="button" data-i18n="btn_morning_refresh">☀️ Race-Morning Refresh (Entries/Track)</button>
           </div>
 
           <label class="toggle-row">
@@ -300,6 +303,43 @@
         <div id="fi-chart" class="fi-chart"></div>
       </div>
       <div class="card">
+        <h2 data-i18n="diag_track_title">By-Track Validation Performance &amp; ROI (Held-Out OOF)</h2>
+        <p class="muted" data-i18n="diag_track_desc">Chronological out-of-fold validation split (last 20% of dates). Dedicated Jeju model vs. Thoroughbred model.</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th data-i18n="th_track">Track</th>
+                <th data-i18n="th_races">Val Races</th>
+                <th data-i18n="th_win_hit">Top-1 Win %</th>
+                <th data-i18n="th_place_hit">Top-1 Place %</th>
+                <th data-i18n="th_roi">Flat-Bet ROI</th>
+                <th data-i18n="th_logloss">LogLoss</th>
+              </tr>
+            </thead>
+            <tbody id="by-track-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card">
+        <h2 data-i18n="diag_grade_title">Automated Live Prediction vs. Actual Result Log</h2>
+        <p class="muted" id="grading-summary-text"></p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th data-i18n="th_date">Date</th>
+                <th data-i18n="th_race">Race</th>
+                <th data-i18n="th_pick1">Predicted #1</th>
+                <th data-i18n="th_actual">Actual Winner</th>
+                <th data-i18n="th_result">Result</th>
+              </tr>
+            </thead>
+            <tbody id="grading-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card">
         <h2 data-i18n="diag_train_title">Training Dataset &amp; Architecture</h2>
         <div id="training-summary" class="summary-grid"></div>
       </div>
@@ -310,6 +350,6 @@
     </footer>
   </div>
 
-  <script src="/static/app.js?v=15"></script>
+  <script src="/static/app.js?v=16"></script>
 </body>
 </html>
