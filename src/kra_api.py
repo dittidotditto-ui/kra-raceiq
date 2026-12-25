@@ -135,7 +135,7 @@ def _normalize_entry(it: dict[str, Any], clean_date: str, meet: int, default_rc_
     track = TRACKS.get(meet, TRACKS[1])
     rc_no = _safe_int(_get("rcNo", "rc_no"), default_rc_no)
     chul_no = _safe_int(_get("chulNo", "chul_no", "hrNoSeq"), idx)
-    rating = _safe_int(_get("rating"), 50)
+    rating = _safe_int(_get("hrRating", "rating"), 50)
     wg_budam = _safe_float(_get("wgBudam", "wg_budam"), 54.0)
     wg_hr_raw = _get("wgHr", "wg_hr") or ""
     wg_hr = _safe_float(str(wg_hr_raw).split("(")[0], 475.0 if meet != 2 else 310.0)
@@ -145,7 +145,7 @@ def _normalize_entry(it: dict[str, Any], clean_date: str, meet: int, default_rc_
         if m:
             wg_diff = int(m.group(1))
     win_odds = _safe_float(_get("winOdds", "win_odds"), 0.0)
-    ord_raw = _get("ord", "rk", "rcOrd", "ordNo", "finishOrd", "rkNo")
+    ord_raw = _get("plc", "ord", "rk", "rcOrd", "ordNo", "finishOrd", "rkNo")
     ord_int = _safe_int(ord_raw, 0)
     # Fallback: if `rank` is a pure small integer (1..20) and `ord` wasn't found, treat it as finish rank
     if ord_int <= 0:
@@ -181,7 +181,7 @@ def _normalize_entry(it: dict[str, Any], clean_date: str, meet: int, default_rc_
     ).strip()
 
     ord1c = 0
-    for key in ("ordS1f", "ord1c", "ord2c", "ord3c", "ord4c", "passOrd1c", "passOrd3c"):
+    for key in ("ordS1f", "stOrd", "ord1c", "ord2c", "ord3c", "ord4c", "passOrd1c", "passOrd3c"):
         val = _safe_int(_get(key), 0)
         if val > 0:
             ord1c = val
