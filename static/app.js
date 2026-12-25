@@ -27,6 +27,10 @@ const I18N = {
     table_title: "Runner Win & Top-3 Probabilities",
     table_sub: "Sorted by predicted win probability. Positive EV (≥ 1.10) highlights potential value picks vs market odds.",
     btn_whatif: "Edit / What-If Simulation",
+    quick_odds_label: "⚡ Quick Live Odds (Gate 1 → N):",
+    quick_odds_ph: "Type or paste win odds in gate order (e.g. 2.4 5.8 11.2 4.5 ...)",
+    btn_apply_odds: "Apply Live Odds",
+    btn_clear_odds: "Clear",
     th_rank: "Rank",
     th_gate: "Gate",
     th_horse: "Horse / Bloodline (마명·혈통)",
@@ -147,6 +151,10 @@ const I18N = {
     table_title: "출주마 단승·연승(Top-3) 예측 확률",
     table_sub: "예측 우승 확률 순으로 정렬됩니다. 기대값(EV ≥ 1.10)은 배당 대비 가치가 높은 추천마를 표시합니다.",
     btn_whatif: "조건 수정 / 시뮬레이션",
+    quick_odds_label: "⚡ 실시간 단승 배당 입력 (1번~N번):",
+    quick_odds_ph: "게이트 순으로 단승 배당 입력 (예: 2.4 5.8 11.2 4.5 ...)",
+    btn_apply_odds: "배당 반영",
+    btn_clear_odds: "초기화",
     th_rank: "예측순위",
     th_gate: "게이트",
     th_horse: "마명 / 말혈통 (부마)",
@@ -967,6 +975,45 @@ async function init() {
     } catch (err) {
       showMsg("csv-msg", err.message);
     }
+  });
+
+  document.getElementById("quick-odds-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!currentRacePayload) return;
+    const raw = document.getElementById("quick-odds-input").value.trim();
+    if (!raw) return;
+    const tokens = raw.split(/[\s,;/]+/).map((s) => Number(s)).filter((n) => !Number.isNaN(n) && n > 1.0);
+    if (tokens.length < 2) {
+      alert(currentLang === "ko" ? "최소 2개 이상의 배당률(1.0 초과)을 입력하세요." : "Please enter at least 2 valid odds (> 1.0).");
+      return;
+    }
+    const sorted = [...currentRacePayload.entries].sort((a, b) => a.chul_no - b.chul_no);
+    sorted.forEach((entry, idx) => {
+      entry.win_odds = idx < tokens.length ? tokens[idx] : null;
+    });
+    const payload = { ...currentRacePayload, entries: sorted };
+    const data = await fetchJSON("/api/predict", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    renderPrediction(data);
+  });
+
+  document.getElementById("btn-clear-odds").addEventListener("click", async () => {
+    document.getElementById("quick-odds-input").value = "";
+    if (!currentRacePayload) return;
+    const sorted = [...currentRacePayload.entries].sort((a, b) => a.chul_no - b.chul_no);
+    sorted.forEach((entry) => {
+      entry.win_odds = null;
+    });
+    const payload = { ...currentRacePayload, entries: sorted };
+    const data = await fetchJSON("/api/predict", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    renderPrediction(data);
   });
 
   document.getElementById("btn-run-whatif").addEventListener("click", async () => {
