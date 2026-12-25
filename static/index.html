@@ -29,7 +29,7 @@
     <nav class="tabs">
       <button class="tab active" data-tab="predictions" data-i18n="tab_predictions">Race Predictions</button>
       <button class="tab" data-tab="kra-api" data-i18n="tab_kra">Real KRA Data &amp; Sync (data.go.kr)</button>
-      <button class="tab" data-tab="upload" data-i18n="tab_upload">CSV Upload &amp; What-If</button>
+      <button class="tab" data-tab="upload" data-i18n="tab_upload">What-If Simulator</button>
       <button class="tab" data-tab="diagnostics" data-i18n="tab_diagnostics">Model Diagnostics</button>
     </nav>
 
@@ -206,10 +206,10 @@
           <div id="sched-msg" class="alert hidden"></div>
         </div>
 
-        <!-- Single Race Fetch / Historical CSV -->
+        <!-- Single Race Fetch -->
         <div class="card">
-          <h2 data-i18n="single_title">Single Race Fetch or Historical Results CSV</h2>
-          <p class="muted" data-i18n-html="single_desc">Fetch one specific KRA racecard, or bulk-import real past results from a CSV file (must include <code>ord</code> / <code>순위</code>).</p>
+          <h2 data-i18n="single_title">Single Race Fetch</h2>
+          <p class="muted" data-i18n="single_desc">Fetch one specific KRA racecard by track, date, and race number.</p>
           <form id="kra-fetch-form" class="form-grid">
             <div class="field">
               <label for="kra-meet" data-i18n="label_track">Track</label>
@@ -233,70 +233,43 @@
             </div>
           </form>
           <div id="kra-fetch-msg" class="alert hidden"></div>
-
-          <hr class="divider" />
-          <form id="history-csv-form" class="row-gap">
-            <input id="history-csv-file" type="file" accept=".csv" required />
-            <button type="submit" class="btn btn-secondary" data-i18n="btn_import_hist_csv">Import Historical Results CSV &amp; Train</button>
-          </form>
-          <div id="history-csv-msg" class="alert hidden"></div>
         </div>
       </div>
     </section>
 
-    <!-- TAB 3: CSV UPLOAD & WHAT-IF -->
+    <!-- TAB 3: WHAT-IF SIMULATOR (No CSV needed) -->
     <section id="tab-upload" class="tab-panel">
-      <div class="two-col">
-        <div class="card">
-          <h2 data-i18n="csv_up_title">Upload Upcoming Racecard CSV</h2>
-          <p class="muted" data-i18n-html="csv_up_desc">Supports English or Korean headers (<code>chul_no/마번</code>, <code>hr_name/마명</code>, <code>rating/레이팅</code>, <code>wg_budam/부담중량</code>, <code>jk_name/기수</code>, <code>tr_name/조교사</code>, <code>win_odds/단승배당</code>).</p>
-          <form id="csv-upload-form" class="form-grid">
-            <div class="field full">
-              <label for="csv-file" data-i18n="label_csv_file">CSV File</label>
-              <input id="csv-file" type="file" accept=".csv" required />
-            </div>
-            <div class="field">
-              <label for="csv-meet" data-i18n="label_track">Track</label>
-              <select id="csv-meet">
-                <option value="1">Seoul (서울)</option>
-                <option value="3">Busan-Gyeongnam (부경)</option>
-                <option value="4">Yeongcheon (영천)</option>
-                <option value="2">Jeju (제주)</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="csv-dist" data-i18n="label_dist">Distance (m)</label>
-              <input id="csv-dist" type="number" value="1400" step="100" />
-            </div>
-            <div class="field">
-              <label for="csv-cond" data-i18n="label_cond">Track Condition</label>
-              <select id="csv-cond">
-                <option value="건조">건조 (Fast/Dry)</option>
-                <option value="양호" selected>양호 (Good)</option>
-                <option value="다습">다습 (Moist)</option>
-                <option value="포화">포화 (Muddy)</option>
-                <option value="불량">불량 (Sloppy)</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="csv-grade" data-i18n="label_grade">Grade</label>
-              <input id="csv-grade" type="text" value="국4등급" />
-            </div>
-            <div class="field full row-gap">
-              <button type="submit" class="btn btn-primary" data-i18n="btn_upload_pred">Upload &amp; Predict</button>
-              <a href="/api/template.csv" download="kra_race_template.csv" class="btn btn-secondary" data-i18n="btn_dl_tpl">Download CSV Template</a>
-            </div>
-          </form>
-          <div id="csv-msg" class="alert hidden"></div>
-        </div>
-
-        <div class="card">
-          <h2 data-i18n="whatif_title">What-If Race Simulator</h2>
-          <p class="muted" data-i18n="whatif_desc">Modify odds, weights, or ratings of the currently loaded race and re-run the model instantly.</p>
-          <div id="whatif-container" class="whatif-list"></div>
-          <div class="row-gap" style="margin-top: 12px;">
-            <button id="btn-run-whatif" class="btn btn-primary" data-i18n="btn_run_whatif">Run What-If Prediction</button>
+      <div class="card">
+        <h2 data-i18n="whatif_title">What-If Race Simulator</h2>
+        <p class="muted" data-i18n="whatif_desc">Test different weather, track moisture, odds, weights, or ratings on the currently loaded race—no files needed.</p>
+        <div class="form-grid" style="margin-bottom: 16px; max-width: 720px;">
+          <div class="field">
+            <label for="wi-weather" data-i18n="label_weather">Weather (날씨)</label>
+            <select id="wi-weather">
+              <option value="맑음">☀️ 맑음 (Sunny)</option>
+              <option value="흐림">☁️ 흐림 (Cloudy)</option>
+              <option value="비">🌧️ 비 (Rain)</option>
+              <option value="눈">❄️ 눈 (Snow)</option>
+            </select>
           </div>
+          <div class="field">
+            <label for="wi-cond" data-i18n="label_cond">Track Condition (주로 상태)</label>
+            <select id="wi-cond">
+              <option value="건조">건조 (Fast/Dry)</option>
+              <option value="양호">양호 (Good)</option>
+              <option value="다습">다습 (Moist)</option>
+              <option value="포화">포화 (Muddy)</option>
+              <option value="불량">불량 (Sloppy)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="wi-moisture" data-i18n="label_moisture">Moisture % (함수율)</label>
+            <input id="wi-moisture" type="number" min="1" max="30" value="7" />
+          </div>
+        </div>
+        <div id="whatif-container" class="whatif-list"></div>
+        <div class="row-gap" style="margin-top: 14px;">
+          <button id="btn-run-whatif" class="btn btn-primary" data-i18n="btn_run_whatif">Run What-If Prediction</button>
         </div>
       </div>
     </section>
@@ -320,6 +293,6 @@
     </footer>
   </div>
 
-  <script src="/static/app.js?v=13"></script>
+  <script src="/static/app.js?v=14"></script>
 </body>
 </html>

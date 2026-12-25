@@ -14,7 +14,7 @@ const I18N = {
     btn_retraining: "Retraining...",
     tab_predictions: "Race Predictions",
     tab_kra: "Real KRA Data & Sync (data.go.kr)",
-    tab_upload: "CSV Upload & What-If",
+    tab_upload: "What-If Simulator",
     tab_diagnostics: "Model Diagnostics",
     demo_notice_html: "<strong>Demo Mode:</strong> Showing sample KRA races. Once you have your free <code>data.go.kr</code> API key, sync real KRA history and load live race days in one click.",
     btn_connect_real: "Connect Real KRA Data",
@@ -71,8 +71,8 @@ const I18N = {
     label_racecourse: "Racecourse (경마장)",
     opt_all_tracks: "All Active Tracks",
     btn_load_day: "Load Full Race Day",
-    single_title: "Single Race Fetch or Historical Results CSV",
-    single_desc: "Fetch one specific KRA racecard, or bulk-import real past results from a CSV file (must include <code>ord</code> / <code>순위</code>).",
+    single_title: "Single Race Fetch",
+    single_desc: "Fetch one specific KRA racecard by track, date, and race number.",
     label_track: "Track",
     label_date: "Date (YYYYMMDD)",
     label_rcno: "Race #",
@@ -86,8 +86,10 @@ const I18N = {
     label_grade: "Grade",
     btn_upload_pred: "Upload & Predict",
     btn_dl_tpl: "Download CSV Template",
+    label_weather: "Weather (날씨)",
+    label_moisture: "Moisture % (함수율)",
     whatif_title: "What-If Race Simulator",
-    whatif_desc: "Modify odds, weights, or ratings of the currently loaded race and re-run the model instantly.",
+    whatif_desc: "Test different weather, track moisture, odds, weights, or ratings on the currently loaded race—no files needed.",
     btn_run_whatif: "Run What-If Prediction",
     diag_fi_title: "Top Feature Importances (Win Model — Permutation Importance)",
     diag_fi_desc: "Measured on held-out chronological validation races (last 20% of dates, zero data leakage).",
@@ -138,7 +140,7 @@ const I18N = {
     btn_retraining: "재학습 중...",
     tab_predictions: "경주 예측",
     tab_kra: "실제 KRA 데이터 동기화 (공공데이터포털)",
-    tab_upload: "CSV 업로드 및 시뮬레이션",
+    tab_upload: "가상 시뮬레이션",
     tab_diagnostics: "모델 성능 분석",
     demo_notice_html: "<strong>데모 모드:</strong> 현재 예시 경주가 표시되고 있습니다. <code>data.go.kr</code> 무료 인증키를 연결하면 실제 KRA 과거 성적 학습 및 실시간 출주표 예측으로 즉시 전환됩니다.",
     btn_connect_real: "실제 KRA 데이터 연결",
@@ -195,8 +197,8 @@ const I18N = {
     label_racecourse: "경마장 선택",
     opt_all_tracks: "전체 운영 경마장",
     btn_load_day: "해당 경주일 전체 불러오기",
-    single_title: "단일 경주 조회 또는 과거 성적 CSV 일괄 학습",
-    single_desc: "특정 경주 1개만 조회하거나, 순위(<code>ord</code>/<code>순위</code>)가 포함된 과거 성적 CSV를 업로드해 실제 데이터로 학습할 수 있습니다.",
+    single_title: "단일 경주 조회",
+    single_desc: "경마장, 날짜, 경주번호를 지정해 특정 경주 1개만 바로 불러옵니다.",
     label_track: "경마장",
     label_date: "경주일자 (YYYYMMDD)",
     label_rcno: "경주번호",
@@ -210,8 +212,10 @@ const I18N = {
     label_grade: "경주 등급",
     btn_upload_pred: "업로드 및 예측 실행",
     btn_dl_tpl: "CSV 템플릿 다운로드",
+    label_weather: "날씨",
+    label_moisture: "함수율 (%)",
     whatif_title: "가상 조건 시뮬레이터 (What-If)",
-    whatif_desc: "현재 선택된 경주의 배당률, 부담중량, 레이팅 등을 직접 수정하고 예측 확률 변화를 실시간으로 확인하세요.",
+    whatif_desc: "파일 업로드 없이 현재 경주의 날씨, 함수율, 배당률, 부담중량, 레이팅을 직접 바꿔 예측 변화를 확인하세요.",
     btn_run_whatif: "수정 조건으로 재예측",
     diag_fi_title: "주요 예측 변수 중요도 (단승 모델 — 순열 중요도)",
     diag_fi_desc: "미래 데이터 누수 없이 최근 20% 기간의 검증 경주에서 측정한 변수 중요도입니다.",
@@ -697,6 +701,13 @@ function renderPrediction(data) {
 
 function renderWhatIfEditor() {
   if (!currentRacePayload) return;
+  const wSel = document.getElementById("wi-weather");
+  const cSel = document.getElementById("wi-cond");
+  const mInp = document.getElementById("wi-moisture");
+  if (wSel) wSel.value = currentRacePayload.weather || "맑음";
+  if (cSel) cSel.value = currentRacePayload.track_cond || "양호";
+  if (mInp) mInp.value = currentRacePayload.moisture_pct ?? 7;
+
   const sorted = [...currentRacePayload.entries].sort((a, b) => a.chul_no - b.chul_no);
   const h = t("wi_headers");
   const header = `
@@ -920,27 +931,30 @@ async function init() {
     }
   });
 
-  document.getElementById("history-csv-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    hideMsg("history-csv-msg");
-    const fileInput = document.getElementById("history-csv-file");
-    if (!fileInput.files.length) return;
-    const fd = new FormData();
-    fd.append("file", fileInput.files[0]);
-    try {
-      const res = await fetchJSON("/api/history/upload-csv", { method: "POST", body: fd });
-      showMsg(
-        "history-csv-msg",
-        currentLang === "ko"
-          ? `과거 성적 ${res.races_saved}개 경주(${res.rows_saved}두)를 저장했습니다. ${res.retrained_on_real_data ? "실제 데이터로 재학습 완료!" : ""}`
-          : `Imported ${res.races_saved} real historical races (${res.rows_saved} runners). ${res.retrained_on_real_data ? "Model retrained on real data!" : ""}`,
-        true
-      );
-      await refreshAll();
-    } catch (err) {
-      showMsg("history-csv-msg", err.message);
-    }
-  });
+  const histForm = document.getElementById("history-csv-form");
+  if (histForm) {
+    histForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      hideMsg("history-csv-msg");
+      const fileInput = document.getElementById("history-csv-file");
+      if (!fileInput.files.length) return;
+      const fd = new FormData();
+      fd.append("file", fileInput.files[0]);
+      try {
+        const res = await fetchJSON("/api/history/upload-csv", { method: "POST", body: fd });
+        showMsg(
+          "history-csv-msg",
+          currentLang === "ko"
+            ? `과거 성적 ${res.races_saved}개 경주(${res.rows_saved}두)를 저장했습니다. ${res.retrained_on_real_data ? "실제 데이터로 재학습 완료!" : ""}`
+            : `Imported ${res.races_saved} real historical races (${res.rows_saved} runners). ${res.retrained_on_real_data ? "Model retrained on real data!" : ""}`,
+          true
+        );
+        await refreshAll();
+      } catch (err) {
+        showMsg("history-csv-msg", err.message);
+      }
+    });
+  }
 
   document.getElementById("btn-retrain").addEventListener("click", async () => {
     const btn = document.getElementById("btn-retrain");
@@ -957,25 +971,28 @@ async function init() {
     }
   });
 
-  document.getElementById("csv-upload-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    hideMsg("csv-msg");
-    const fileInput = document.getElementById("csv-file");
-    if (!fileInput.files.length) return;
-    const fd = new FormData();
-    fd.append("file", fileInput.files[0]);
-    fd.append("meet", document.getElementById("csv-meet").value);
-    fd.append("rc_dist", document.getElementById("csv-dist").value);
-    fd.append("track_cond", document.getElementById("csv-cond").value);
-    fd.append("grade", document.getElementById("csv-grade").value);
-    try {
-      const data = await fetchJSON("/api/upload-csv", { method: "POST", body: fd });
-      renderPrediction(data);
-      switchTab("predictions");
-    } catch (err) {
-      showMsg("csv-msg", err.message);
-    }
-  });
+  const csvForm = document.getElementById("csv-upload-form");
+  if (csvForm) {
+    csvForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      hideMsg("csv-msg");
+      const fileInput = document.getElementById("csv-file");
+      if (!fileInput.files.length) return;
+      const fd = new FormData();
+      fd.append("file", fileInput.files[0]);
+      fd.append("meet", document.getElementById("csv-meet").value);
+      fd.append("rc_dist", document.getElementById("csv-dist").value);
+      fd.append("track_cond", document.getElementById("csv-cond").value);
+      fd.append("grade", document.getElementById("csv-grade").value);
+      try {
+        const data = await fetchJSON("/api/upload-csv", { method: "POST", body: fd });
+        renderPrediction(data);
+        switchTab("predictions");
+      } catch (err) {
+        showMsg("csv-msg", err.message);
+      }
+    });
+  }
 
   document.getElementById("quick-odds-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -991,7 +1008,13 @@ async function init() {
     sorted.forEach((entry, idx) => {
       entry.win_odds = idx < tokens.length ? tokens[idx] : null;
     });
-    const payload = { ...currentRacePayload, entries: sorted };
+    const payload = {
+      ...currentRacePayload,
+      weather: document.getElementById("wi-weather")?.value || currentRacePayload.weather,
+      track_cond: document.getElementById("wi-cond")?.value || currentRacePayload.track_cond,
+      moisture_pct: Number(document.getElementById("wi-moisture")?.value) || currentRacePayload.moisture_pct,
+      entries: sorted,
+    };
     const data = await fetchJSON("/api/predict", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1007,7 +1030,13 @@ async function init() {
     sorted.forEach((entry) => {
       entry.win_odds = null;
     });
-    const payload = { ...currentRacePayload, entries: sorted };
+    const payload = {
+      ...currentRacePayload,
+      weather: document.getElementById("wi-weather")?.value || currentRacePayload.weather,
+      track_cond: document.getElementById("wi-cond")?.value || currentRacePayload.track_cond,
+      moisture_pct: Number(document.getElementById("wi-moisture")?.value) || currentRacePayload.moisture_pct,
+      entries: sorted,
+    };
     const data = await fetchJSON("/api/predict", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1027,7 +1056,13 @@ async function init() {
       const oddsStr = rowEl.querySelector(".wi-odds").value.trim();
       sorted[idx].win_odds = oddsStr ? Number(oddsStr) : null;
     });
-    const payload = { ...currentRacePayload, entries: sorted };
+    const payload = {
+      ...currentRacePayload,
+      weather: document.getElementById("wi-weather")?.value || currentRacePayload.weather,
+      track_cond: document.getElementById("wi-cond")?.value || currentRacePayload.track_cond,
+      moisture_pct: Number(document.getElementById("wi-moisture")?.value) || currentRacePayload.moisture_pct,
+      entries: sorted,
+    };
     const data = await fetchJSON("/api/predict", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
