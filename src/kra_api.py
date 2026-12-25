@@ -36,6 +36,9 @@ from .storage import get_saved_api_key
 
 KRA_BASE_URL = "https://apis.data.go.kr/B551015"
 ENTRY_SHEET_ENDPOINT = f"{KRA_BASE_URL}/API26_2/entrySheet_2"
+# Primary: API214_1 (한국마사회 경주성적정보) includes S1F, G3F, G1F, 2C-4C, Weather, Moisture %, Distance, Odds!
+RACE_RESULT_PRIMARY_ENDPOINT = f"{KRA_BASE_URL}/API214_1/raceDetailResult_1"
+# Fallback: racedetailresult (한국마사회 경주별상세성적표)
 RACE_RESULT_ENDPOINT = f"{KRA_BASE_URL}/racedetailresult/getracedetailresult"
 
 # KRA weekly schedule: weekday() -> Monday=0 ... Sunday=6
@@ -375,21 +378,31 @@ class KRAOpenAPIClient:
             days_since_sun = 7
         recent_sun = (today - timedelta(days=days_since_sun)).strftime("%Y%m%d")
 
-        url = self._build_url(
-            RACE_RESULT_ENDPOINT,
-            {"meet": 1, "rc_date": recent_sun, "numOfRows": 1, "pageNo": 1, "_type": "json"},
-        )
+        last_err: Exception | None = None
         async with httpx.AsyncClient(timeout=self.timeout) as client:
-            resp = await client.get(url)
-            resp.raise_for_status()
-            items, total_count = _parse_kra_response(resp)
-        return {
-            "ok": True,
-            "total_records_available": total_count,
-            "sample_received": len(items) > 0,
-            "tested_date": recent_sun,
-            "sample_keys": sorted(list(items[0].keys()))[:25] if items else [],
-        }
+            for endpoint in (RACE_RESULT_PRIMARY_ENDPOINT, RACE_RESULT_ENDPOINT):
+                try:
+                    url = self._build_url(
+                        endpoint,
+                        {"meet": 1, "rc_date": recent_sun, "numOfRows": 1, "pageNo": 1, "_type": "json"},
+                    )
+                    resp = await client.get(url)
+                    resp.raise_for_status()
+                    items, total_count = _parse_kra_response(resp)
+                    return {
+                        "ok": True,
+                        "endpoint": endpoint.rsplit("/", 2)[-2],
+                        "total_records_available": total_count,
+                        "sample_received": len(items) > 0,
+                        "tested_date": recent_sun,
+                        "sample_keys": sorted(list(items[0].keys()))[:35] if items else [],
+                    }
+                except Exception as exc:
+                    last_err = exc
+                    continue
+        if last_err:
+            raise last_err
+        raise RuntimeError("KRA test failed.")
 
     async def fetch_entry_sheet(
         self,
@@ -466,18 +479,32 @@ class KRAOpenAPIClient:
         clean_date = rc_date.replace("-", "").strip()
 
         async def _run(c: httpx.AsyncClient) -> list[dict[str, Any]]:
-            items = await self._fetch_paginated(
-                c,
-                RACE_RESULT_ENDPOINT,
-                {"meet": meet, "rc_date": clean_date},
-                max_pages=5,
-            )
-            entries = [
-                _normalize_entry(it, clean_date, meet, 1, idx)
-                for idx, it in enumerate(items, start=1)
-            ]
-            # Keep only finished runners with a valid finish rank (ord > 0)
-            return [e for e in entries if e["ord"] is not None and e["ord"] > 0]
+            # Prefer API214_1 (full sectionals S1F/G3F/G1F, 2C-4C, moisture, weather, distance);
+            # fall back to racedetailresult if API214_1 is not enabled or throttled.
+            last_exc: Exception | None = None
+            for endpoint in (RACE_RESULT_PRIMARY_ENDPOINT, RACE_RESULT_ENDPOINT):
+                try:
+                    items = await self._fetch_paginated(
+                        c,
+                        endpoint,
+                        {"meet": meet, "rc_date": clean_date},
+                        max_pages=4,
+                    )
+                    if not items:
+                        continue
+                    entries = [
+                        _normalize_entry(it, clean_date, meet, 1, idx)
+                        for idx, it in enumerate(items, start=1)
+                    ]
+                    valid = [e for e in entries if e["ord"] is not None and e["ord"] > 0]
+                    if valid:
+                        return valid
+                except Exception as exc:
+                    last_exc = exc
+                    continue
+            if last_exc:
+                raise last_exc
+            return []
 
         if client is not None:
             return await _run(client)
