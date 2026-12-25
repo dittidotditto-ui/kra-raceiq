@@ -469,6 +469,9 @@ function populateRaceSelect(autoLoad = true) {
 
   if (prevId && filtered.some((r) => r.race_id === prevId)) {
     select.value = prevId;
+    if (autoLoad) {
+      loadRacePrediction(prevId);
+    }
   } else if (autoLoad && filtered.length > 0) {
     loadRacePrediction(filtered[0].race_id);
   }
