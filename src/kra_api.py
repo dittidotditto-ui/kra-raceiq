@@ -36,7 +36,7 @@ from .storage import get_saved_api_key
 
 KRA_BASE_URL = "https://apis.data.go.kr/B551015"
 ENTRY_SHEET_ENDPOINT = f"{KRA_BASE_URL}/API26_2/entrySheet_2"
-RACE_RESULT_ENDPOINT = f"{KRA_BASE_URL}/API214_1/raceDetailResult_1"
+RACE_RESULT_ENDPOINT = f"{KRA_BASE_URL}/racedetailresult/getracedetailresult"
 
 # KRA weekly schedule: weekday() -> Monday=0 ... Sunday=6
 KRA_WEEKDAY_MEETS: dict[int, list[int]] = {
@@ -309,9 +309,16 @@ class KRAOpenAPIClient:
         """Verify that the data.go.kr API key is accepted by KRA gateway."""
         if not self.service_key:
             raise ValueError("No KRA API key provided.")
+        # Find most recent Sunday (Seoul race day) so rc_date is valid if required
+        today = date.today()
+        days_since_sun = (today.weekday() - 6) % 7
+        if days_since_sun == 0:
+            days_since_sun = 7
+        recent_sun = (today - timedelta(days=days_since_sun)).strftime("%Y%m%d")
+
         url = self._build_url(
             RACE_RESULT_ENDPOINT,
-            {"meet": 1, "numOfRows": 1, "pageNo": 1, "_type": "json"},
+            {"meet": 1, "rc_date": recent_sun, "numOfRows": 1, "pageNo": 1, "_type": "json"},
         )
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             resp = await client.get(url)
@@ -321,6 +328,7 @@ class KRAOpenAPIClient:
             "ok": True,
             "total_records_available": total_count,
             "sample_received": len(items) > 0,
+            "tested_date": recent_sun,
         }
 
     async def fetch_entry_sheet(

@@ -332,8 +332,14 @@ function renderStatus(statusData) {
   const isReal = s.data_source === "real";
 
   const modePill = document.getElementById("data-mode-pill");
+  const isLiveRaces = statusData.active_race_mode === "live";
   if (isReal) {
     modePill.textContent = t("mode_real")(hs.total_races);
+    modePill.className = "status-pill";
+  } else if (isLiveRaces) {
+    modePill.textContent = currentLang === "ko"
+      ? "실제 경주 로드됨 • 과거성적 동기화 필요"
+      : "LIVE KRA RACES • Sync History";
     modePill.className = "status-pill";
   } else {
     modePill.textContent = t("mode_demo");
@@ -342,7 +348,7 @@ function renderStatus(statusData) {
 
   document.getElementById("demo-notice").classList.toggle(
     "hidden",
-    isReal && statusData.active_race_mode === "live"
+    isReal || isLiveRaces
   );
 
   document.getElementById("model-status-pill").textContent =
