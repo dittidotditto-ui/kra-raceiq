@@ -70,6 +70,8 @@ FEATURE_COLUMNS: list[str] = [
     "hr_starts",
     "hr_win_rate",
     "hr_top3_rate",
+    "hr_1yr_win_rate",
+    "hr_winless_long",
     "hr_avg_ord",
     "hr_recent3_avg_ord",
     "hr_recent3_top3_rate",
@@ -108,8 +110,10 @@ FEATURE_LABELS: dict[str, str] = {
     "hr_recent3_avg_ord": "Recent 3-Race Form (최근 3전 순위)",
     "hr_recent3_top3_rate": "Recent 3-Race Top-3 %",
     "hr_avg_ord": "Career Avg Finish",
-    "hr_win_rate": "Horse Career Win % (승률)",
-    "hr_top3_rate": "Horse Career Top-3 % (연승률)",
+    "hr_win_rate": "Horse Career Win % (통산 승률)",
+    "hr_top3_rate": "Horse Career Top-3 % (통산 연승률)",
+    "hr_1yr_win_rate": "Horse 1-Year Win % (최근 1년 승률)",
+    "hr_winless_long": "Long Winless Streak Flag (장기 무승마)",
     "hr_dist_cat_top3_rate": "Sprint/Mid/Long Affinity (거리 적성)",
     "hr_cond_top3_rate": "Track Condition Affinity (주로 적성)",
     "sire_win_rate": "Pedigree / Sire Win % (말혈통 승률)",
@@ -274,10 +278,38 @@ class HistoricalStatsTracker:
             sum(1 for o in c_hist if o <= 3), len(c_hist), (jk_top3_rate + tr_top3_rate) / 2.0, 5.0
         )
 
+        # Merge KRA's official lifetime & 1-year career record (rc_cnt_t / ord1_cnt_t)
+        # with our local 90-day SQLite history so 0-for-20 horses are never over-rated!
+        api_starts = int(row.get("rc_cnt_t") or 0) if not pd.isna(row.get("rc_cnt_t", 0)) else 0
+        api_wins = int(row.get("ord1_cnt_t") or 0) if not pd.isna(row.get("ord1_cnt_t", 0)) else 0
+        api_ord2 = int(row.get("ord2_cnt_t") or 0) if not pd.isna(row.get("ord2_cnt_t", 0)) else 0
+        api_ord3 = int(row.get("ord3_cnt_t") or 0) if not pd.isna(row.get("ord3_cnt_t", 0)) else 0
+        api_top3 = api_wins + api_ord2 + api_ord3
+        api_starts_y = int(row.get("rc_cnt_y") or 0) if not pd.isna(row.get("rc_cnt_y", 0)) else 0
+        api_wins_y = int(row.get("ord1_cnt_y") or 0) if not pd.isna(row.get("ord1_cnt_y", 0)) else 0
+
+        eff_starts = max(n_h, api_starts)
+        if api_starts > n_h and api_starts > 0:
+            hr_win_rate = _smoothed_rate(api_wins, api_starts, 0.08, 4.0)
+            hr_top3_rate = _smoothed_rate(api_top3, api_starts, 0.25, 4.0)
+            eff_wins = api_wins
+        else:
+            eff_wins = sum(1 for r in h_hist if r[1] == 1)
+
+        if api_starts_y > 0:
+            hr_1yr_win_rate = _smoothed_rate(api_wins_y, api_starts_y, 0.08, 3.0)
+        else:
+            hr_1yr_win_rate = hr_win_rate
+
+        # Flag horses with 6+ starts and 0 wins (or 8+ starts in last year with 0 wins)
+        hr_winless_long = 1.0 if ((eff_starts >= 6 and eff_wins == 0) or (api_starts_y >= 6 and api_wins_y == 0)) else 0.0
+
         return {
-            "hr_starts": float(n_h),
+            "hr_starts": float(eff_starts),
             "hr_win_rate": hr_win_rate,
             "hr_top3_rate": hr_top3_rate,
+            "hr_1yr_win_rate": hr_1yr_win_rate,
+            "hr_winless_long": hr_winless_long,
             "hr_avg_ord": hr_avg_ord,
             "hr_recent3_avg_ord": hr_recent3_avg_ord,
             "hr_recent3_top3_rate": hr_recent3_top3_rate,

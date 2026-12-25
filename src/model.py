@@ -312,6 +312,8 @@ def _harville_exotics(runners: list[dict[str, Any]]) -> dict[str, list[dict[str,
 
 def _explain_runner(feat_row: pd.Series, style: str) -> list[str]:
     tags: list[str] = []
+    if feat_row["hr_winless_long"] >= 1.0:
+        tags.append(f"0 Wins ({int(feat_row['hr_starts'])}전 무승)")
     if feat_row["is_layoff_horse"] >= 1.0:
         tags.append(f"휴양마 ({int(feat_row['days_since_last_race'])}d off)")
     if feat_row["pace_front_advantage"] > 0:
@@ -606,6 +608,8 @@ def predict_race(bundle: ModelBundle, race_data: dict[str, Any]) -> dict[str, An
                 "kelly_pct": kelly_pct,
                 "is_value": bool(ev is not None and ev >= 1.10 and wp >= 0.08),
                 "hr_starts": int(feat_row["hr_starts"]),
+                "hr_wins": int(entry.get("ord1_cnt_t") or 0),
+                "hr_win_rate": round(float(feat_row["hr_win_rate"]) * 100, 1),
                 "hr_top3_rate": round(float(feat_row["hr_top3_rate"]) * 100, 1),
                 "sire_top3_rate": round(float(feat_row["sire_top3_rate"]) * 100, 1),
                 "jk_win_rate": round(float(feat_row["jk_win_rate"]) * 100, 1),

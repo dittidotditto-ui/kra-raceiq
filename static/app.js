@@ -596,13 +596,16 @@ function renderPrediction(data) {
         ? `<span class="layoff-badge">휴양마 ${p.days_since_last_race}${currentLang === "ko" ? "일" : "d"}</span>`
         : "";
       const ageStr = currentLang === "ko" ? `${p.age}세` : `${p.age}y`;
+      const careerStr = p.hr_starts > 0
+        ? (currentLang === "ko" ? ` • 통산 ${p.hr_starts}전 ${p.hr_wins ?? 0}승` : ` • ${p.hr_starts}st ${p.hr_wins ?? 0}W`)
+        : "";
       return `
         <tr class="${p.pred_rank === 1 ? "top-pick-row" : ""}">
           <td><span class="rank-badge ${p.pred_rank === 1 ? "rank-1" : ""}">#${p.pred_rank}</span></td>
           <td><span class="gate-badge">${p.chul_no}</span></td>
           <td>
             <strong>${p.hr_name}</strong>${layoffHtml}
-            <div class="muted" style="font-size:11px">부마: ${p.sire_name} • ${ageStr} ${p.sex} • ${p.wg_hr}kg (${p.wg_diff >= 0 ? "+" : ""}${p.wg_diff})</div>
+            <div class="muted" style="font-size:11px">부마: ${p.sire_name} • ${ageStr} ${p.sex} • ${p.wg_hr}kg (${p.wg_diff >= 0 ? "+" : ""}${p.wg_diff})${careerStr}</div>
           </td>
           <td><span class="style-badge ${styleCls}">${p.running_style}</span></td>
           <td><strong>${p.training_score}</strong></td>
