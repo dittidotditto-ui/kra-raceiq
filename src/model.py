@@ -34,6 +34,7 @@ from .demo_data import (
 from .features import (
     FEATURE_COLUMNS,
     FEATURE_LABELS,
+    FUNDAMENTAL_FEATURE_COLUMNS,
     HistoricalStatsTracker,
     build_race_feature_rows,
     build_training_dataset,
@@ -54,10 +55,17 @@ class RaceSoftmaxModel:
     Adam + L2 regularization directly on race-level softmax log-likelihood.
     """
 
-    def __init__(self, l2: float = 0.08, lr: float = 0.05, epochs: int = 280) -> None:
+    def __init__(
+        self,
+        l2: float = 0.08,
+        lr: float = 0.05,
+        epochs: int = 280,
+        feature_cols: list[str] | None = None,
+    ) -> None:
         self.l2 = l2
         self.lr = lr
         self.epochs = epochs
+        self.feature_cols = feature_cols or FEATURE_COLUMNS
         self.mean_: np.ndarray | None = None
         self.std_: np.ndarray | None = None
         self.weights_: np.ndarray | None = None
@@ -71,7 +79,7 @@ class RaceSoftmaxModel:
         return (X_filled - self.mean_) / self.std_
 
     def fit(self, X_df: pd.DataFrame, race_ids: pd.Series, y_win: pd.Series) -> "RaceSoftmaxModel":
-        X_raw = X_df[FEATURE_COLUMNS].to_numpy(dtype=float)
+        X_raw = X_df[self.feature_cols].to_numpy(dtype=float)
         X = self._standardize(X_raw, fit=True)
         y = y_win.to_numpy(dtype=float)
 
@@ -109,7 +117,7 @@ class RaceSoftmaxModel:
         return self
 
     def predict_race_probs(self, X_df: pd.DataFrame) -> np.ndarray:
-        X_raw = X_df[FEATURE_COLUMNS].to_numpy(dtype=float)
+        X_raw = X_df[self.feature_cols].to_numpy(dtype=float)
         X = self._standardize(X_raw, fit=False)
         scores = X @ self.weights_
         scores = scores - np.max(scores)
@@ -117,7 +125,7 @@ class RaceSoftmaxModel:
         return exp_s / np.sum(exp_s)
 
     def predict_grouped_probs(self, X_df: pd.DataFrame, race_ids: pd.Series) -> np.ndarray:
-        X_raw = X_df[FEATURE_COLUMNS].to_numpy(dtype=float)
+        X_raw = X_df[self.feature_cols].to_numpy(dtype=float)
         X = self._standardize(X_raw, fit=False)
         scores = X @ self.weights_
         probs = np.zeros(len(X), dtype=float)
@@ -132,10 +140,17 @@ class RaceSoftmaxModel:
 class LogisticTop3Model:
     """L2-regularized Logistic Regression for Top-3 (Place/Show) probability."""
 
-    def __init__(self, l2: float = 0.05, lr: float = 0.05, epochs: int = 260) -> None:
+    def __init__(
+        self,
+        l2: float = 0.05,
+        lr: float = 0.05,
+        epochs: int = 260,
+        feature_cols: list[str] | None = None,
+    ) -> None:
         self.l2 = l2
         self.lr = lr
         self.epochs = epochs
+        self.feature_cols = feature_cols or FEATURE_COLUMNS
         self.mean_: np.ndarray | None = None
         self.std_: np.ndarray | None = None
         self.weights_: np.ndarray | None = None
@@ -150,7 +165,7 @@ class LogisticTop3Model:
         return (X_filled - self.mean_) / self.std_
 
     def fit(self, X_df: pd.DataFrame, y_top3: pd.Series) -> "LogisticTop3Model":
-        X_raw = X_df[FEATURE_COLUMNS].to_numpy(dtype=float)
+        X_raw = X_df[self.feature_cols].to_numpy(dtype=float)
         X = self._standardize(X_raw, fit=True)
         y = y_top3.to_numpy(dtype=float)
 
@@ -181,7 +196,7 @@ class LogisticTop3Model:
         return self
 
     def predict_probs(self, X_df: pd.DataFrame) -> np.ndarray:
-        X_raw = X_df[FEATURE_COLUMNS].to_numpy(dtype=float)
+        X_raw = X_df[self.feature_cols].to_numpy(dtype=float)
         X = self._standardize(X_raw, fit=False)
         return _sigmoid(X @ self.weights_ + self.bias_)
 
@@ -190,6 +205,8 @@ class LogisticTop3Model:
 class ModelBundle:
     win_model: RaceSoftmaxModel
     top3_model: LogisticTop3Model
+    fundamental_win_model: RaceSoftmaxModel
+    fundamental_top3_model: LogisticTop3Model
     tracker: HistoricalStatsTracker
     metrics: dict[str, Any]
     feature_importances: list[dict[str, Any]]
@@ -450,9 +467,22 @@ def train_model(
         win_model_eval, X_val, meta_val["race_id"], y_win_val
     )
 
-    # Refit final production models on 100% of historical data
-    win_model = RaceSoftmaxModel().fit(X_df.reset_index(drop=True), meta_df["race_id"].reset_index(drop=True), meta_df["is_win"].reset_index(drop=True))
-    top3_model = LogisticTop3Model().fit(X_df.reset_index(drop=True), meta_df["is_top3"].reset_index(drop=True))
+    # Refit final production models on 100% of historical data:
+    # 1) Full model (with market odds) when live odds are available
+    # 2) Fundamental model (no odds) for morning/pre-betting KRA racecards
+    X_full = X_df.reset_index(drop=True)
+    race_ids_full = meta_df["race_id"].reset_index(drop=True)
+    y_win_full = meta_df["is_win"].reset_index(drop=True)
+    y_top3_full = meta_df["is_top3"].reset_index(drop=True)
+
+    win_model = RaceSoftmaxModel(feature_cols=FEATURE_COLUMNS).fit(X_full, race_ids_full, y_win_full)
+    top3_model = LogisticTop3Model(feature_cols=FEATURE_COLUMNS).fit(X_full, y_top3_full)
+    fundamental_win_model = RaceSoftmaxModel(feature_cols=FUNDAMENTAL_FEATURE_COLUMNS).fit(
+        X_full, race_ids_full, y_win_full
+    )
+    fundamental_top3_model = LogisticTop3Model(feature_cols=FUNDAMENTAL_FEATURE_COLUMNS).fit(
+        X_full, y_top3_full
+    )
 
     covered_meets = sorted({int(m) for m in meta_df["meet"].unique() if int(m) in TRACKS})
     tracks_covered = [f"{TRACKS[m]['name_en']} ({TRACKS[m]['name_ko']})" for m in covered_meets] or [
@@ -465,12 +495,14 @@ def train_model(
         "total_entries": int(len(meta_df)),
         "tracks_covered": tracks_covered,
         "date_range": f"{unique_dates[0]} ~ {unique_dates[-1]}",
-        "model_type": "Conditional Multinomial Logit (Benter Race Softmax) + L2 Top-3 Ensemble",
+        "model_type": "Benter Dual-Stage Race Softmax (Fundamental + Market Odds) & L2 Top-3",
     }
 
     bundle = ModelBundle(
         win_model=win_model,
         top3_model=top3_model,
+        fundamental_win_model=fundamental_win_model,
+        fundamental_top3_model=fundamental_top3_model,
         tracker=full_tracker,
         metrics=metrics,
         feature_importances=feature_importances,
@@ -487,8 +519,11 @@ def train_model(
 def load_or_train_model() -> ModelBundle:
     if MODEL_PATH.exists():
         bundle: ModelBundle = joblib.load(MODEL_PATH)
-        # Automatically retrain if feature schema was upgraded
-        if bundle.win_model.weights_ is not None and len(bundle.win_model.weights_) == len(FEATURE_COLUMNS):
+        if (
+            hasattr(bundle, "fundamental_win_model")
+            and bundle.win_model.weights_ is not None
+            and len(bundle.win_model.weights_) == len(FEATURE_COLUMNS)
+        ):
             return bundle
     return train_model(save=True)
 
@@ -499,8 +534,20 @@ def predict_race(bundle: ModelBundle, race_data: dict[str, Any]) -> dict[str, An
         raise ValueError("Race has no runner entries.")
 
     X_race, resolved_styles, pace_summary = build_race_feature_rows(entries, bundle.tracker)
-    win_probs = bundle.win_model.predict_race_probs(X_race)
-    raw_top3 = bundle.top3_model.predict_probs(X_race)
+
+    # Use Market-Combined model when live odds exist; use Fundamental model when pre-betting odds are absent
+    valid_odds = [
+        float(e["win_odds"])
+        for e in entries
+        if e.get("win_odds") is not None and not pd.isna(e.get("win_odds")) and float(e["win_odds"]) > 1.0
+    ]
+    has_live_odds = len(set(valid_odds)) >= 2
+    if has_live_odds:
+        win_probs = bundle.win_model.predict_race_probs(X_race)
+        raw_top3 = bundle.top3_model.predict_probs(X_race)
+    else:
+        win_probs = bundle.fundamental_win_model.predict_race_probs(X_race)
+        raw_top3 = bundle.fundamental_top3_model.predict_probs(X_race)
     top3_probs = _normalize_top3_probs(raw_top3, len(entries))
 
     predictions: list[dict[str, Any]] = []

@@ -95,6 +95,9 @@ FEATURE_COLUMNS: list[str] = [
     "odds_rank",
 ]
 
+ODDS_FEATURES: set[str] = {"implied_prob", "implied_prob_norm", "odds_rank"}
+FUNDAMENTAL_FEATURE_COLUMNS: list[str] = [c for c in FEATURE_COLUMNS if c not in ODDS_FEATURES]
+
 FEATURE_LABELS: dict[str, str] = {
     "implied_prob_norm": "Market Implied Win % (단승 배당)",
     "implied_prob": "Raw Market Probability (배당)",
