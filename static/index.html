@@ -242,7 +242,24 @@
       <div class="card">
         <h2 data-i18n="whatif_title">What-If Race Simulator</h2>
         <p class="muted" data-i18n="whatif_desc">Test different weather, track moisture, odds, weights, or ratings on the currently loaded race—no files needed.</p>
-        <div class="form-grid" style="margin-bottom: 16px; max-width: 720px;">
+        <div class="form-grid" style="margin-bottom: 16px; max-width: 780px;">
+          <div class="field">
+            <label for="wi-meet" data-i18n="label_track">Track</label>
+            <select id="wi-meet">
+              <option value="1">Seoul (서울)</option>
+              <option value="3">Busan-Gyeongnam (부경)</option>
+              <option value="4">Yeongcheon (영천)</option>
+              <option value="2">Jeju (제주)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="wi-dist" data-i18n="label_dist">Distance (m)</label>
+            <input id="wi-dist" type="number" value="1400" step="100" min="800" max="2400" />
+          </div>
+          <div class="field">
+            <label for="wi-grade" data-i18n="label_grade">Grade</label>
+            <input id="wi-grade" type="text" value="국4등급" />
+          </div>
           <div class="field">
             <label for="wi-weather" data-i18n="label_weather">Weather (날씨)</label>
             <select id="wi-weather">
@@ -293,6 +310,6 @@
     </footer>
   </div>
 
-  <script src="/static/app.js?v=14"></script>
+  <script src="/static/app.js?v=15"></script>
 </body>
 </html>

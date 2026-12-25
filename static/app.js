@@ -701,9 +701,15 @@ function renderPrediction(data) {
 
 function renderWhatIfEditor() {
   if (!currentRacePayload) return;
+  const meetSel = document.getElementById("wi-meet");
+  const distInp = document.getElementById("wi-dist");
+  const gradeInp = document.getElementById("wi-grade");
   const wSel = document.getElementById("wi-weather");
   const cSel = document.getElementById("wi-cond");
   const mInp = document.getElementById("wi-moisture");
+  if (meetSel) meetSel.value = String(currentRacePayload.meet || 1);
+  if (distInp) distInp.value = currentRacePayload.rc_dist || 1200;
+  if (gradeInp) gradeInp.value = currentRacePayload.grade || "국4등급";
   if (wSel) wSel.value = currentRacePayload.weather || "맑음";
   if (cSel) cSel.value = currentRacePayload.track_cond || "양호";
   if (mInp) mInp.value = currentRacePayload.moisture_pct ?? 7;
@@ -1010,6 +1016,9 @@ async function init() {
     });
     const payload = {
       ...currentRacePayload,
+      meet: Number(document.getElementById("wi-meet")?.value) || currentRacePayload.meet,
+      rc_dist: Number(document.getElementById("wi-dist")?.value) || currentRacePayload.rc_dist,
+      grade: document.getElementById("wi-grade")?.value.trim() || currentRacePayload.grade,
       weather: document.getElementById("wi-weather")?.value || currentRacePayload.weather,
       track_cond: document.getElementById("wi-cond")?.value || currentRacePayload.track_cond,
       moisture_pct: Number(document.getElementById("wi-moisture")?.value) || currentRacePayload.moisture_pct,
@@ -1032,6 +1041,9 @@ async function init() {
     });
     const payload = {
       ...currentRacePayload,
+      meet: Number(document.getElementById("wi-meet")?.value) || currentRacePayload.meet,
+      rc_dist: Number(document.getElementById("wi-dist")?.value) || currentRacePayload.rc_dist,
+      grade: document.getElementById("wi-grade")?.value.trim() || currentRacePayload.grade,
       weather: document.getElementById("wi-weather")?.value || currentRacePayload.weather,
       track_cond: document.getElementById("wi-cond")?.value || currentRacePayload.track_cond,
       moisture_pct: Number(document.getElementById("wi-moisture")?.value) || currentRacePayload.moisture_pct,
@@ -1058,6 +1070,9 @@ async function init() {
     });
     const payload = {
       ...currentRacePayload,
+      meet: Number(document.getElementById("wi-meet")?.value) || currentRacePayload.meet,
+      rc_dist: Number(document.getElementById("wi-dist")?.value) || currentRacePayload.rc_dist,
+      grade: document.getElementById("wi-grade")?.value.trim() || currentRacePayload.grade,
       weather: document.getElementById("wi-weather")?.value || currentRacePayload.weather,
       track_cond: document.getElementById("wi-cond")?.value || currentRacePayload.track_cond,
       moisture_pct: Number(document.getElementById("wi-moisture")?.value) || currentRacePayload.moisture_pct,
