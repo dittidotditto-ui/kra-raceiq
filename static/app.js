@@ -333,7 +333,12 @@ function renderStatus(statusData) {
 
   const modePill = document.getElementById("data-mode-pill");
   const isLiveRaces = statusData.active_race_mode === "live";
-  if (isReal) {
+  if (statusData.syncing) {
+    modePill.textContent = currentLang === "ko"
+      ? "실제 KRA 데이터 동기화 중..."
+      : "Syncing real KRA data...";
+    modePill.className = "status-pill warn";
+  } else if (isReal) {
     modePill.textContent = t("mode_real")(hs.total_races);
     modePill.className = "status-pill";
   } else if (isLiveRaces) {
@@ -348,7 +353,7 @@ function renderStatus(statusData) {
 
   document.getElementById("demo-notice").classList.toggle(
     "hidden",
-    isReal || isLiveRaces
+    isReal || isLiveRaces || statusData.syncing
   );
 
   document.getElementById("model-status-pill").textContent =
@@ -687,6 +692,12 @@ async function refreshAll() {
   renderStatus(statusData);
   allRaces = racesData.races;
   populateRaceSelect(true);
+
+  if (statusData.syncing) {
+    setTimeout(() => {
+      refreshAll().catch(() => {});
+    }, 5000);
+  }
 }
 
 async function init() {

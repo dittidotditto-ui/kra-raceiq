@@ -47,6 +47,7 @@ _state: dict[str, Any] = {
     "demo_races": [],
     "live_races": [],
     "active_race_mode": "demo",  # "live" or "demo"
+    "syncing": False,
     "auto_sync_task": None,
 }
 
@@ -142,14 +143,28 @@ async def _auto_sync_loop() -> None:
 
 async def _bootstrap_cloud_sync() -> None:
     """
-    When deployed to the cloud with KRA_API_KEY and AUTO_SYNC_ON_START=true,
-    automatically performs an initial 90-day real KRA sync + retrain + schedule load
-    so the shared website immediately serves real KRA predictions with zero manual clicks.
+    When deployed to the cloud with KRA_API_KEY and AUTO_SYNC_ON_START=true:
+    1) Immediately load the next upcoming real KRA race day (~1s) so users never see old demo dates.
+    2) Then sync the last 90 days of real KRA results and retrain the model on real data.
     """
+    _state["syncing"] = True
     try:
         key = get_saved_api_key()
         if not key:
             return
+        client = KRAOpenAPIClient(service_key=key)
+        # Step 1: Load real upcoming race day immediately (<1-2s)
+        for d_info in get_upcoming_kra_dates(days_ahead=10)[:3]:
+            try:
+                sched = await client.fetch_day_schedule(rc_date=d_info["rc_date"], meet=None)
+                if sched:
+                    _state["live_races"] = sched
+                    _state["active_race_mode"] = "live"
+                    break
+            except Exception:
+                continue
+
+        # Step 2: Sync historical results & retrain on real data
         stats = get_history_stats()
         today = date.today()
         days = 90 if stats["total_races"] < 10 else 7
@@ -158,6 +173,8 @@ async def _bootstrap_cloud_sync() -> None:
         await _run_sync_and_retrain(key, start, end, [1, 2, 3, 4], note="startup_auto_sync")
     except Exception:
         return
+    finally:
+        _state["syncing"] = False
 
 
 @asynccontextmanager
@@ -279,6 +296,7 @@ def get_status() -> dict[str, Any]:
         "has_saved_kra_key": bool(saved_key),
         "auto_sync_enabled": bool(cfg.get("auto_sync_enabled", False)),
         "active_race_mode": _state["active_race_mode"],
+        "syncing": bool(_state["syncing"]),
         "live_races_count": len(_state["live_races"]),
         "upcoming_kra_dates": get_upcoming_kra_dates(days_ahead=14),
     }
