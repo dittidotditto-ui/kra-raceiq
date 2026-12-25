@@ -26,7 +26,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .demo_data import TRACK_CONDITION_EN, TRACKS, generate_demo_dataset
-from .kra_api import KRAOpenAPIClient, get_upcoming_kra_dates
+from .kra_api import KRAOpenAPIClient, get_upcoming_kra_dates, today_kst
 from .model import ModelBundle, load_or_train_model, predict_race, train_model
 from .storage import (
     get_graded_predictions,
@@ -135,7 +135,7 @@ async def _auto_sync_loop() -> None:
             key = get_saved_api_key()
             if not key:
                 continue
-            today = date.today()
+            today = today_kst()
             start = (today - timedelta(days=3)).strftime("%Y%m%d")
             end = today.strftime("%Y%m%d")
             await _run_sync_and_retrain(key, start, end, [1, 2, 3], note="auto_sync")
@@ -170,7 +170,7 @@ async def _bootstrap_cloud_sync() -> None:
         # Step 2: Sync historical results & retrain on real data
         # Use 45 days on cold boot (~45 API calls total) to stay well within data.go.kr's 1,000/day free quota
         stats = get_history_stats()
-        today = date.today()
+        today = today_kst()
         days = 45 if stats["total_races"] < 10 else 7
         start = (today - timedelta(days=days)).strftime("%Y%m%d")
         end = today.strftime("%Y%m%d")
@@ -275,12 +275,12 @@ class AutoSyncConfigRequest(BaseModel):
 
 # ---- Routes ----
 
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"])
 def serve_index() -> FileResponse:
     return FileResponse(str(STATIC_DIR / "index.html"))
 
 
-@app.get("/health")
+@app.api_route("/health", methods=["GET", "HEAD"])
 def health_check() -> dict[str, str]:
     return {"status": "ok"}
 
@@ -385,7 +385,7 @@ async def sync_and_retrain(req: KRASyncRequest) -> dict[str, Any]:
     if req.service_key.strip():
         save_config({"kra_api_key": key})
 
-    today = date.today()
+    today = today_kst()
     if req.start_date and req.end_date:
         s_date = req.start_date.replace("-", "").strip()
         e_date = req.end_date.replace("-", "").strip()

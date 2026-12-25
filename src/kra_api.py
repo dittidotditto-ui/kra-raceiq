@@ -20,7 +20,13 @@ import os
 import re
 import urllib.parse
 import xml.etree.ElementTree as ET
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
+
+KST = timezone(timedelta(hours=9))
+
+
+def today_kst() -> date:
+    return datetime.now(KST).date()
 from typing import Any
 
 import httpx
@@ -313,8 +319,8 @@ def _group_entries_into_races(entries: list[dict[str, Any]], source: str) -> lis
 
 
 def get_upcoming_kra_dates(days_ahead: int = 14) -> list[dict[str, Any]]:
-    """Return upcoming KRA race days (Fri/Sat/Sun) starting from today."""
-    today = date.today()
+    """Return upcoming KRA race days (Fri/Sat/Sun) starting from today (KST)."""
+    today = today_kst()
     out = []
     for offset in range(days_ahead + 1):
         d = today + timedelta(days=offset)
@@ -371,8 +377,8 @@ class KRAOpenAPIClient:
         """Verify that the data.go.kr API key is accepted by KRA gateway."""
         if not self.service_key:
             raise ValueError("No KRA API key provided.")
-        # Find most recent Sunday (Seoul race day) so rc_date is valid if required
-        today = date.today()
+        # Find most recent Sunday (Seoul race day) in KST
+        today = today_kst()
         days_since_sun = (today.weekday() - 6) % 7
         if days_since_sun == 0:
             days_since_sun = 7

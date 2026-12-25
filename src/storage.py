@@ -382,10 +382,14 @@ def get_graded_predictions(limit: int = 30) -> dict[str, Any]:
                 continue
 
             winner = res_rows[0]
-            pick1_row = next((r for r in res_rows if int(r["chul_no"]) == int(log["pick1_no"])), None)
+            pick1_name = str(log["pick1_name"] or "").strip()
+            pick1_row = next(
+                (r for r in res_rows if pick1_name and str(r["hr_name"] or "").strip() == pick1_name),
+                None,
+            ) or next((r for r in res_rows if int(r["chul_no"]) == int(log["pick1_no"])), None)
             pick1_ord = int(pick1_row["ord"]) if pick1_row else None
             n_graded += 1
-            hit_win = pick1_ord == 1
+            hit_win = pick1_ord == 1 and str(winner["hr_name"] or "").strip() == str(pick1_row["hr_name"] or "").strip() if pick1_row else False
             hit_place = pick1_ord is not None and pick1_ord <= 3
             if hit_win:
                 n_win_hits += 1
