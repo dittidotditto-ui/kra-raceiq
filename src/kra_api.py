@@ -352,7 +352,7 @@ class KRAOpenAPIClient:
     ) -> list[dict[str, Any]]:
         all_items: list[dict[str, Any]] = []
         for page in range(1, max_pages + 1):
-            p = {**params, "numOfRows": 50, "pageNo": page, "_type": "json"}
+            p = {**params, "numOfRows": 100, "pageNo": page, "_type": "json"}
             url = self._build_url(endpoint, p)
             resp = await client.get(url)
             resp.raise_for_status()
@@ -360,7 +360,7 @@ class KRAOpenAPIClient:
             if not items:
                 break
             all_items.extend(items)
-            if len(all_items) >= total_count or len(items) < 50:
+            if len(all_items) >= total_count or len(items) < 100:
                 break
         return all_items
 

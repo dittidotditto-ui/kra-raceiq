@@ -165,12 +165,13 @@ async def _bootstrap_cloud_sync() -> None:
                 continue
 
         # Step 2: Sync historical results & retrain on real data
+        # Use 45 days on cold boot (~45 API calls total) to stay well within data.go.kr's 1,000/day free quota
         stats = get_history_stats()
         today = date.today()
-        days = 90 if stats["total_races"] < 10 else 7
+        days = 45 if stats["total_races"] < 10 else 7
         start = (today - timedelta(days=days)).strftime("%Y%m%d")
         end = today.strftime("%Y%m%d")
-        await _run_sync_and_retrain(key, start, end, [1, 2, 3, 4], note="startup_auto_sync")
+        await _run_sync_and_retrain(key, start, end, [1, 2, 3], note="startup_auto_sync")
     except Exception:
         return
     finally:
