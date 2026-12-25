@@ -524,7 +524,7 @@ def predict_race(bundle: ModelBundle, race_data: dict[str, Any]) -> dict[str, An
 
         feat_row = X_race.iloc[idx]
         style = resolved_styles[idx]
-        hr_key = str(entry.get("hr_no") or entry.get("hr_name") or "")
+        hr_key = str(entry.get("hr_name") or "").strip() or str(entry.get("hr_no") or "").strip()
         sire_resolved = str(entry.get("sire_name") or "").strip() or bundle.tracker.horse_sire.get(hr_key, "-")
         wg_hr_resolved = float(entry.get("wg_hr") or 0)
         if wg_hr_resolved <= 200 or wg_hr_resolved in (475.0, 310.0):

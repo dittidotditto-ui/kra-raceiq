@@ -165,11 +165,17 @@ class HistoricalStatsTracker:
         self.trainer: dict[str, list[int]] = defaultdict(list)
         self.combo: dict[tuple[str, str], list[int]] = defaultdict(list)
 
+    def _horse_key(self, row: dict[str, Any]) -> str:
+        name = str(row.get("hr_name") or "").strip()
+        if name:
+            return name
+        return str(row.get("hr_no") or "").strip()
+
     def infer_running_style(self, row: dict[str, Any]) -> str:
         explicit = str(row.get("running_style") or "").strip()
         if explicit in ("선행", "선입", "추입"):
             return explicit
-        hr_key = str(row.get("hr_no") or row.get("hr_name") or "")
+        hr_key = self._horse_key(row)
         h_hist = self.horse.get(hr_key, [])
         if h_hist:
             valid_early = [r[4] for r in h_hist[-5:] if r[4] > 0]
@@ -190,8 +196,8 @@ class HistoricalStatsTracker:
         return "신마"
 
     def get_entity_features(self, row: dict[str, Any]) -> dict[str, float]:
-        hr_key = str(row.get("hr_no") or row.get("hr_name") or "")
-        sire_key = str(row.get("sire_name") or "").strip()
+        hr_key = self._horse_key(row)
+        sire_key = str(row.get("sire_name") or "").strip() or self.horse_sire.get(hr_key, "")
         jk_key = str(row.get("jk_name") or "")
         tr_key = str(row.get("tr_name") or "")
         rc_dt = _parse_date(str(row.get("rc_date", "20260101")))
@@ -295,7 +301,7 @@ class HistoricalStatsTracker:
             if ord_val is None or pd.isna(ord_val):
                 continue
             ord_int = int(ord_val)
-            hr_key = str(row.get("hr_no") or row.get("hr_name") or "")
+            hr_key = self._horse_key(row)
             sire_key = str(row.get("sire_name") or "").strip()
             jk_key = str(row.get("jk_name") or "")
             tr_key = str(row.get("tr_name") or "")
