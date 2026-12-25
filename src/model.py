@@ -568,6 +568,16 @@ def load_or_train_model() -> ModelBundle:
     return train_model(save=True)
 
 
+def _format_race_time(sec: float | None) -> str | None:
+    if sec is None or sec <= 0:
+        return None
+    mins = int(sec // 60)
+    rem = sec - mins * 60
+    if mins > 0:
+        return f"{mins}:{rem:04.1f}"
+    return f"{rem:.1f}s"
+
+
 def predict_race(bundle: ModelBundle, race_data: dict[str, Any]) -> dict[str, Any]:
     entries = race_data.get("entries", [])
     if not entries:
@@ -618,6 +628,8 @@ def predict_race(bundle: ModelBundle, race_data: dict[str, Any]) -> dict[str, An
         wg_hr_resolved = float(entry.get("wg_hr") or 0)
         if wg_hr_resolved <= 200 or wg_hr_resolved in (475.0, 310.0):
             wg_hr_resolved = bundle.tracker.horse_last_weight.get(hr_key, wg_hr_resolved or 480.0)
+        sec = bundle.tracker.get_sectional_summary(entry)
+        final_time_str = _format_race_time(sec["best_dist_time"] or sec["last_final_time"])
         predictions.append(
             {
                 "chul_no": int(entry.get("chul_no") or (idx + 1)),
@@ -627,6 +639,12 @@ def predict_race(bundle: ModelBundle, race_data: dict[str, Any]) -> dict[str, An
                 "running_style": style,
                 "running_style_en": RUNNING_STYLE_EN.get(style, "Debut" if style == "신마" else style),
                 "training_score": round(float(feat_row["training_score"]), 1),
+                "avg_s1f": sec["avg_s1f"],
+                "avg_g3f": sec["avg_g3f"],
+                "avg_g1f": sec["avg_g1f"],
+                "last_corners": sec["last_corners"],
+                "final_time": final_time_str,
+                "avg_speed_mps": sec["avg_speed_mps"],
                 "days_since_last_race": int(feat_row["days_since_last_race"]),
                 "is_layoff_horse": bool(feat_row["is_layoff_horse"] >= 1.0),
                 "age": int(entry.get("age") or 4),

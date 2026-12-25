@@ -399,8 +399,21 @@ def _simulate_race(
         base_sec = distance / 16.0 if meet != 2 else distance / 13.8
         best_score = realized[order[0]]
         for idx, entry in enumerate(entries):
-            entry["ord"] = int(ranks[idx])
-            entry["rc_time"] = round(float(base_sec + (best_score - realized[idx]) * 0.35), 2)
+            rank_i = int(ranks[idx])
+            rc_t = round(float(base_sec + (best_score - realized[idx]) * 0.35), 2)
+            st = entry["running_style"]
+            s1f_base = 13.3 if st == "선행" else (13.8 if st == "선입" else 14.3)
+            g1f_base = 13.4 if st == "선행" else (13.0 if st == "선입" else 12.6)
+            g3f_base = 38.2 if st == "선행" else (37.6 if st == "선입" else 37.0)
+            entry["ord"] = rank_i
+            entry["rc_time"] = rc_t
+            entry["s1f"] = round(float(s1f_base + rng.normal(0, 0.25)), 1)
+            entry["g3f"] = round(float(g3f_base + (rank_i - 5) * 0.12 + rng.normal(0, 0.35)), 1)
+            entry["g1f"] = round(float(g1f_base + (rank_i - 5) * 0.08 + rng.normal(0, 0.2)), 1)
+            o1 = entry["ord1c"]
+            entry["ord2c"] = int(np.clip(round(o1 * 0.8 + rank_i * 0.2), 1, n_runners))
+            entry["ord3c"] = int(np.clip(round(o1 * 0.55 + rank_i * 0.45), 1, n_runners))
+            entry["ord4c"] = int(np.clip(round(o1 * 0.3 + rank_i * 0.7), 1, n_runners))
             del entry["_true_strength"]
     else:
         for entry in entries:

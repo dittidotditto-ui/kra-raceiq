@@ -121,6 +121,24 @@ def _parse_kra_response(resp: httpx.Response) -> tuple[list[dict[str, Any]], int
     return items_out, total_count
 
 
+def _parse_race_time_sec(val: Any) -> float | None:
+    """Parse KRA race time whether formatted as '1:13.4' or '73.4' into seconds."""
+    if val is None or val == "":
+        return None
+    s = str(val).strip()
+    if ":" in s:
+        parts = s.split(":")
+        try:
+            mins = float(parts[0])
+            secs = float(parts[1])
+            total = mins * 60.0 + secs
+            return round(total, 2) if total > 0 else None
+        except (ValueError, IndexError):
+            return None
+    f = _safe_float(s, 0.0)
+    return round(f, 2) if f > 0 else None
+
+
 def _normalize_entry(it: dict[str, Any], clean_date: str, meet: int, default_rc_no: int, idx: int) -> dict[str, Any]:
     # Case-insensitive lookup helper so uppercase/lowercase/snake_case KRA tags all match
     it_l = {str(k).lower(): v for k, v in it.items()}
@@ -153,7 +171,13 @@ def _normalize_entry(it: dict[str, Any], clean_date: str, meet: int, default_rc_
         if rk_val.isdigit() and 1 <= int(rk_val) <= 20:
             ord_int = int(rk_val)
 
-    rc_time = _safe_float(_get("rcTime", "rc_time"), 0.0)
+    rc_time = _parse_race_time_sec(_get("rcTime", "rc_time"))
+    s1f = _safe_float(_get("s1f", "seS1fAccTime", "s1fTime", "s1f_time"), 0.0)
+    g3f = _safe_float(_get("g3f", "seG3fAccTime", "g3fTime", "g3f_time"), 0.0)
+    g1f = _safe_float(_get("g1f", "seG1fAccTime", "g1fTime", "g1f_time"), 0.0)
+    ord2c = _safe_int(_get("ord2c", "passOrd2c", "ord_2c"), 0)
+    ord3c = _safe_int(_get("ord3c", "passOrd3c", "ord_3c"), 0)
+    ord4c = _safe_int(_get("ord4c", "passOrd4c", "ord_4c"), 0)
     track_cond_raw = str(_get("track", "track_cond") or "양호").strip()
     track_cond = "양호"
     for cond_key in TRACK_CONDITION_EN:
@@ -221,6 +245,12 @@ def _normalize_entry(it: dict[str, Any], clean_date: str, meet: int, default_rc_
         "sire_name": sire_name,
         "running_style": running_style,
         "ord1c": ord1c if ord1c > 0 else None,
+        "ord2c": ord2c if ord2c > 0 else None,
+        "ord3c": ord3c if ord3c > 0 else None,
+        "ord4c": ord4c if ord4c > 0 else None,
+        "s1f": round(s1f, 2) if s1f > 0 else None,
+        "g3f": round(g3f, 2) if g3f > 0 else None,
+        "g1f": round(g1f, 2) if g1f > 0 else None,
         "training_score": training_score,
         "age": _safe_int(_get("age"), 4),
         "sex": str(_get("sex") or "수").strip()[:1] or "수",
@@ -238,7 +268,7 @@ def _normalize_entry(it: dict[str, Any], clean_date: str, meet: int, default_rc_
         "ord1_cnt_y": _safe_int(_get("ord1CntY", "ord1_cnt_y"), 0),
         "win_odds": win_odds if win_odds > 1.0 else None,
         "ord": ord_int if ord_int > 0 else None,
-        "rc_time": rc_time if rc_time > 0 else None,
+        "rc_time": rc_time,
     }
 
 

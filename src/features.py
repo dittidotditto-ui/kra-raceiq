@@ -77,6 +77,11 @@ FEATURE_COLUMNS: list[str] = [
     "hr_recent3_top3_rate",
     "hr_dist_cat_top3_rate",
     "hr_cond_top3_rate",
+    "hr_avg_s1f",
+    "hr_avg_g3f",
+    "hr_avg_g1f",
+    "hr_avg_speed_mps",
+    "hr_speed_rel",
     "days_since_last_race",
     "is_layoff_horse",
     # Bloodline / Pedigree (말혈통)
@@ -116,6 +121,11 @@ FEATURE_LABELS: dict[str, str] = {
     "hr_winless_long": "Long Winless Streak Flag (장기 무승마)",
     "hr_dist_cat_top3_rate": "Sprint/Mid/Long Affinity (거리 적성)",
     "hr_cond_top3_rate": "Track Condition Affinity (주로 적성)",
+    "hr_avg_s1f": "Avg S1F First 200m (초반 S1F)",
+    "hr_avg_g3f": "Avg G3F Final 600m (종반 G3F)",
+    "hr_avg_g1f": "Avg G1F Final 200m (막판 G1F)",
+    "hr_avg_speed_mps": "Avg Race Speed m/s (평균 초속)",
+    "hr_speed_rel": "Speed Rating vs Field (기록 편차)",
     "sire_win_rate": "Pedigree / Sire Win % (말혈통 승률)",
     "sire_top3_rate": "Pedigree / Sire Top-3 % (말혈통 연승률)",
     "sire_dist_top3_rate": "Pedigree Distance Aptitude (혈통 거리적성)",
@@ -164,6 +174,8 @@ class HistoricalStatsTracker:
     def __init__(self) -> None:
         # horse_key -> list of (dt, ord, dist_cat_ko, cond, ord1c_rel)
         self.horse: dict[str, list[tuple[datetime, int, str, str, float]]] = defaultdict(list)
+        # horse_key -> list of sectional dicts: {rc_dist, rc_time, speed_mps, s1f, g3f, g1f, ord2c, ord3c, ord4c}
+        self.horse_sectionals: dict[str, list[dict[str, Any]]] = defaultdict(list)
         self.horse_sire: dict[str, str] = {}
         self.horse_last_weight: dict[str, float] = {}
         # sire_name -> list of (ord, dist_cat_ko)
@@ -201,6 +213,54 @@ class HistoricalStatsTracker:
                 return "선입"
             return "추입"
         return "신마"
+
+    def get_sectional_summary(self, row: dict[str, Any]) -> dict[str, Any]:
+        """Return recent average S1F, G3F, G1F, 2C-3C-4C corners, and best/last final time."""
+        hr_key = self._horse_key(row)
+        rc_dist = int(row.get("rc_dist") or 1200)
+        secs = self.horse_sectionals.get(hr_key, [])
+        if not secs:
+            return {
+                "avg_s1f": None,
+                "avg_g3f": None,
+                "avg_g1f": None,
+                "avg_speed_mps": None,
+                "last_corners": None,
+                "last_final_time": None,
+                "best_dist_time": None,
+            }
+        recent = secs[-5:]
+        s1fs = [s["s1f"] for s in recent if s.get("s1f")]
+        g3fs = [s["g3f"] for s in recent if s.get("g3f")]
+        g1fs = [s["g1f"] for s in recent if s.get("g1f")]
+        speeds = [s["speed_mps"] for s in recent if s.get("speed_mps")]
+
+        # Last race corners (2C-3C-4C)
+        last_c = None
+        for s in reversed(recent):
+            c2, c3, c4 = s.get("ord2c"), s.get("ord3c"), s.get("ord4c")
+            if any(x for x in (c2, c3, c4)):
+                last_c = f"{c2 or '-'}-{c3 or '-'}-{c4 or '-'}"
+                break
+
+        # Final time at same distance if available, else most recent race time
+        same_dist_times = [s["rc_time"] for s in secs if s.get("rc_time") and s.get("rc_dist") == rc_dist]
+        best_dist_time = min(same_dist_times) if same_dist_times else None
+        last_time = None
+        for s in reversed(recent):
+            if s.get("rc_time"):
+                last_time = s["rc_time"]
+                break
+
+        return {
+            "avg_s1f": round(float(np.mean(s1fs)), 1) if s1fs else None,
+            "avg_g3f": round(float(np.mean(g3fs)), 1) if g3fs else None,
+            "avg_g1f": round(float(np.mean(g1fs)), 1) if g1fs else None,
+            "avg_speed_mps": round(float(np.mean(speeds)), 2) if speeds else None,
+            "last_corners": last_c,
+            "last_final_time": round(float(last_time), 2) if last_time else None,
+            "best_dist_time": round(float(best_dist_time), 2) if best_dist_time else None,
+        }
 
     def get_entity_features(self, row: dict[str, Any]) -> dict[str, float]:
         hr_key = self._horse_key(row)
@@ -304,6 +364,9 @@ class HistoricalStatsTracker:
         # Flag horses with 6+ starts and 0 wins (or 8+ starts in last year with 0 wins)
         hr_winless_long = 1.0 if ((eff_starts >= 6 and eff_wins == 0) or (api_starts_y >= 6 and api_wins_y == 0)) else 0.0
 
+        sec_sum = self.get_sectional_summary(row)
+        default_speed = 13.8 if int(row.get("meet") or 1) == 2 else 15.8
+
         return {
             "hr_starts": float(eff_starts),
             "hr_win_rate": hr_win_rate,
@@ -315,6 +378,10 @@ class HistoricalStatsTracker:
             "hr_recent3_top3_rate": hr_recent3_top3_rate,
             "hr_dist_cat_top3_rate": hr_dist_cat_top3_rate,
             "hr_cond_top3_rate": hr_cond_top3_rate,
+            "hr_avg_s1f": float(sec_sum["avg_s1f"]) if sec_sum["avg_s1f"] is not None else 13.8,
+            "hr_avg_g3f": float(sec_sum["avg_g3f"]) if sec_sum["avg_g3f"] is not None else 37.8,
+            "hr_avg_g1f": float(sec_sum["avg_g1f"]) if sec_sum["avg_g1f"] is not None else 13.1,
+            "hr_avg_speed_mps": float(sec_sum["avg_speed_mps"]) if sec_sum["avg_speed_mps"] is not None else default_speed,
             "days_since_last_race": float(days_since),
             "is_layoff_horse": is_layoff,
             "sire_win_rate": sire_win_rate,
@@ -353,6 +420,28 @@ class HistoricalStatsTracker:
                 early_rel = 0.2 if st == "선행" else (0.85 if st == "추입" else (0.5 if st == "선입" else 0.0))
 
             self.horse[hr_key].append((rc_dt, ord_int, dist_cat_ko, cond, early_rel))
+            rc_time_val = row.get("rc_time")
+            rc_time_f = float(rc_time_val) if rc_time_val is not None and not pd.isna(rc_time_val) and float(rc_time_val) > 10.0 else None
+            speed_mps = (rc_dist / rc_time_f) if rc_time_f else None
+            s1f_v = row.get("s1f")
+            g3f_v = row.get("g3f")
+            g1f_v = row.get("g1f")
+            o2_v = row.get("ord2c")
+            o3_v = row.get("ord3c")
+            o4_v = row.get("ord4c")
+            self.horse_sectionals[hr_key].append(
+                {
+                    "rc_dist": rc_dist,
+                    "rc_time": rc_time_f,
+                    "speed_mps": speed_mps,
+                    "s1f": float(s1f_v) if s1f_v is not None and not pd.isna(s1f_v) and float(s1f_v) > 0 else None,
+                    "g3f": float(g3f_v) if g3f_v is not None and not pd.isna(g3f_v) and float(g3f_v) > 0 else None,
+                    "g1f": float(g1f_v) if g1f_v is not None and not pd.isna(g1f_v) and float(g1f_v) > 0 else None,
+                    "ord2c": int(o2_v) if o2_v is not None and not pd.isna(o2_v) and int(o2_v) > 0 else None,
+                    "ord3c": int(o3_v) if o3_v is not None and not pd.isna(o3_v) and int(o3_v) > 0 else None,
+                    "ord4c": int(o4_v) if o4_v is not None and not pd.isna(o4_v) and int(o4_v) > 0 else None,
+                }
+            )
             if sire_key:
                 self.horse_sire[hr_key] = sire_key
                 self.sire[sire_key].append((ord_int, dist_cat_ko))
@@ -403,6 +492,7 @@ def build_race_feature_rows(
     mean_rating = float(np.mean(ratings))
     mean_budam = float(np.mean(wg_budams))
     mean_train = float(np.mean(train_scores))
+    mean_speed = float(np.mean([ef["hr_avg_speed_mps"] for ef in ent_feats_list]))
 
     rating_ranks = pd.Series(ratings).rank(ascending=False, method="min").to_numpy()
 
@@ -529,6 +619,7 @@ def build_race_feature_rows(
             "moisture_front_interaction": moisture_front_inter,
             "track_pace_fit": track_pace_fit,
             **ent_feats,
+            "hr_speed_rel": float(ent_feats["hr_avg_speed_mps"] - mean_speed),
             "implied_prob": float(raw_probs_arr[idx]),
             "implied_prob_norm": float(norm_probs[idx]),
             "odds_rank": float(odds_ranks[idx]),
