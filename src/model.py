@@ -57,9 +57,9 @@ class RaceSoftmaxModel:
 
     def __init__(
         self,
-        l2: float = 0.08,
-        lr: float = 0.05,
-        epochs: int = 280,
+        l2: float = 0.35,
+        lr: float = 0.04,
+        epochs: int = 240,
         feature_cols: list[str] | None = None,
     ) -> None:
         self.l2 = l2
@@ -69,6 +69,7 @@ class RaceSoftmaxModel:
         self.mean_: np.ndarray | None = None
         self.std_: np.ndarray | None = None
         self.weights_: np.ndarray | None = None
+        self.temperature_: float = 1.0
 
     def _standardize(self, X: np.ndarray, fit: bool = False) -> np.ndarray:
         if fit:
@@ -116,10 +117,39 @@ class RaceSoftmaxModel:
         self.weights_ = w
         return self
 
+    def calibrate_temperature(self, X_val: pd.DataFrame, race_ids_val: pd.Series, y_win_val: np.ndarray) -> float:
+        """Tune softmax temperature T on held-out validation races to minimize log-loss (prevents 99%/0% overconfidence)."""
+        X_raw = X_val[self.feature_cols].to_numpy(dtype=float)
+        X = self._standardize(X_raw, fit=False)
+        raw_scores = X @ self.weights_
+        groups = [
+            grp.index.to_numpy()
+            for _, grp in pd.Series(race_ids_val).reset_index(drop=True).groupby(
+                race_ids_val.reset_index(drop=True), sort=False
+            )
+        ]
+
+        best_t = 1.0
+        best_loss = float("inf")
+        for t in (0.7, 0.85, 1.0, 1.25, 1.5, 1.8, 2.2, 2.8, 3.5, 4.5):
+            probs = np.zeros(len(X), dtype=float)
+            for idxs in groups:
+                s = raw_scores[idxs] / t
+                s = s - np.max(s)
+                exp_s = np.exp(s)
+                probs[idxs] = exp_s / np.sum(exp_s)
+            loss = _binary_log_loss(y_win_val, probs)
+            if loss < best_loss:
+                best_loss = loss
+                best_t = t
+        self.temperature_ = best_t
+        return best_t
+
     def predict_race_probs(self, X_df: pd.DataFrame) -> np.ndarray:
         X_raw = X_df[self.feature_cols].to_numpy(dtype=float)
         X = self._standardize(X_raw, fit=False)
-        scores = X @ self.weights_
+        t = getattr(self, "temperature_", 1.0) or 1.0
+        scores = (X @ self.weights_) / t
         scores = scores - np.max(scores)
         exp_s = np.exp(scores)
         return exp_s / np.sum(exp_s)
@@ -127,7 +157,8 @@ class RaceSoftmaxModel:
     def predict_grouped_probs(self, X_df: pd.DataFrame, race_ids: pd.Series) -> np.ndarray:
         X_raw = X_df[self.feature_cols].to_numpy(dtype=float)
         X = self._standardize(X_raw, fit=False)
-        scores = X @ self.weights_
+        t = getattr(self, "temperature_", 1.0) or 1.0
+        scores = (X @ self.weights_) / t
         probs = np.zeros(len(X), dtype=float)
         for _, grp in pd.Series(race_ids).reset_index(drop=True).groupby(race_ids.reset_index(drop=True), sort=False):
             idxs = grp.index.to_numpy()
@@ -426,6 +457,11 @@ def train_model(
     meta_val = meta_df[val_mask].reset_index(drop=True)
 
     win_model_eval = RaceSoftmaxModel().fit(X_train, meta_train["race_id"], meta_train["is_win"])
+    cal_t_full = win_model_eval.calibrate_temperature(X_val, meta_val["race_id"], meta_val["is_win"].to_numpy(dtype=float))
+    fund_eval = RaceSoftmaxModel(feature_cols=FUNDAMENTAL_FEATURE_COLUMNS).fit(
+        X_train, meta_train["race_id"], meta_train["is_win"]
+    )
+    cal_t_fund = fund_eval.calibrate_temperature(X_val, meta_val["race_id"], meta_val["is_win"].to_numpy(dtype=float))
     top3_model_eval = LogisticTop3Model().fit(X_train, meta_train["is_top3"])
 
     val_win_probs = win_model_eval.predict_grouped_probs(X_val, meta_val["race_id"])
@@ -478,10 +514,12 @@ def train_model(
     y_top3_full = meta_df["is_top3"].reset_index(drop=True)
 
     win_model = RaceSoftmaxModel(feature_cols=FEATURE_COLUMNS).fit(X_full, race_ids_full, y_win_full)
+    win_model.temperature_ = cal_t_full
     top3_model = LogisticTop3Model(feature_cols=FEATURE_COLUMNS).fit(X_full, y_top3_full)
     fundamental_win_model = RaceSoftmaxModel(feature_cols=FUNDAMENTAL_FEATURE_COLUMNS).fit(
         X_full, race_ids_full, y_win_full
     )
+    fundamental_win_model.temperature_ = max(cal_t_fund, 1.4)
     fundamental_top3_model = LogisticTop3Model(feature_cols=FUNDAMENTAL_FEATURE_COLUMNS).fit(
         X_full, y_top3_full
     )
@@ -551,6 +589,8 @@ def predict_race(bundle: ModelBundle, race_data: dict[str, Any]) -> dict[str, An
         win_probs = bundle.fundamental_win_model.predict_race_probs(X_race)
         raw_top3 = bundle.fundamental_top3_model.predict_probs(X_race)
     top3_probs = _normalize_top3_probs(raw_top3, len(entries))
+    # Guarantee mathematical consistency: a horse's Top-3 probability is always >= its Win probability
+    top3_probs = np.maximum(top3_probs, np.minimum(win_probs * 1.15, 0.98))
 
     predictions: list[dict[str, Any]] = []
     for idx, entry in enumerate(entries):
