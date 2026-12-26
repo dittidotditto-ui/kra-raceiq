@@ -200,6 +200,21 @@ class HistoricalStatsTracker:
         return str(row.get("hr_no") or "").strip()
 
     def infer_running_style(self, row: dict[str, Any]) -> str:
+        # If What-If or racecard provides explicit 1C-4C corners, derive style directly from them
+        c_early = next(
+            (
+                int(row.get(k))
+                for k in ("ord1c", "ord2c", "ord3c", "ord4c")
+                if row.get(k) is not None and not pd.isna(row.get(k)) and int(row.get(k)) > 0
+            ),
+            0,
+        )
+        if c_early > 0:
+            if c_early <= 3:
+                return "선행"
+            if c_early <= 6:
+                return "선입"
+            return "추입"
         explicit = str(row.get("running_style") or "").strip()
         if explicit in ("선행", "선입", "추입"):
             return explicit

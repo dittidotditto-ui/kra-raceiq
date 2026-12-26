@@ -150,7 +150,8 @@ const I18N = {
     fair_label: "Fair",
     mkt_label: "Mkt",
     runners_unit: "Runners",
-    wi_headers: ["Gate", "Horse", "Rating", "Wt(kg)", "Odds"],
+    wi_headers: ["Gate", "Horse / Jockey", "Corner Order (1C-2C-3C-4C)", "Rating", "Wt(kg)", "Odds"],
+    wi_corner_note: "✓ <strong>Corner Positions (1C · 2C · 3C · 4C) Enabled</strong> — Edit any horse's corner order to simulate pace",
   },
   ko: {
     lang_btn: "🌐 English",
@@ -295,7 +296,8 @@ const I18N = {
     fair_label: "적정",
     mkt_label: "배당",
     runners_unit: "두 출전",
-    wi_headers: ["게이트", "마명", "레이팅", "부담(kg)", "배당"],
+    wi_headers: ["게이트", "마명 / 기수", "코너 순위 (1C-2C-3C-4C)", "레이팅", "부담", "배당"],
+    wi_corner_note: "✓ <strong>코너 통과 순위 반영 (1C · 2C · 3C · 4C 보정)</strong> — Corner Positions (1C–4C) Enabled",
   },
 };
 
@@ -621,6 +623,7 @@ function renderPrediction(data) {
       hr_name: p.hr_name,
       sire_name: p.sire_name === "-" ? "" : p.sire_name,
       running_style: p.running_style,
+      last_corners: p.last_corners || "",
       training_score: p.training_score,
       age: p.age,
       sex: p.sex,
@@ -853,24 +856,49 @@ function renderWhatIfEditor() {
   const sorted = [...currentRacePayload.entries].sort((a, b) => a.chul_no - b.chul_no);
   const h = t("wi_headers");
   const header = `
-    <div class="whatif-row" style="font-weight:700;color:var(--muted)">
-      <div>${h[0]}</div><div>${h[1]}</div><div>${h[2]}</div><div>${h[3]}</div><div>${h[4]}</div>
+    <div class="whatif-header">
+      <div>${h[0]}</div><div>${h[1]}</div><div>${h[2]}</div><div>${h[3]}</div><div>${h[4]}</div><div>${h[5]}</div>
     </div>`;
   const rows = sorted
-    .map(
-      (r, idx) => `
+    .map((r, idx) => {
+      const parts = String(r.last_corners || "").split("-").map((x) => (x && x !== "-" ? x : ""));
+      const c1 = r.ord1c ?? parts[0] ?? "";
+      const c2 = r.ord2c ?? parts[1] ?? "";
+      const c3 = r.ord3c ?? parts[2] ?? "";
+      const c4 = r.ord4c ?? parts[3] ?? "";
+      return `
       <div class="whatif-row" data-idx="${idx}">
         <span class="gate-badge">${r.chul_no}</span>
-        <div><strong>${r.hr_name}</strong> <span class="muted">${r.jk_name}</span></div>
-        <input type="number" class="wi-rating" value="${r.rating}" />
-        <input type="number" step="0.5" class="wi-budam" value="${r.wg_budam}" />
-        <div class="odds-stepper">
-          <button type="button" class="odds-step-btn wi-odds-dec" title="-">−</button>
-          <input type="number" step="0.1" min="1.1" class="wi-odds" value="${r.win_odds ?? ""}" placeholder="-" />
-          <button type="button" class="odds-step-btn wi-odds-inc" title="+">+</button>
+        <div class="wi-horse-col">
+          <strong>${r.hr_name}</strong>
+          <div class="muted" style="font-size:11px">${r.jk_name}</div>
         </div>
-      </div>`
-    )
+        <div class="wi-corners">
+          <div class="wi-corner-cell"><span>1C</span><input type="number" min="1" max="18" class="wi-c1" value="${c1}" placeholder="-" /></div>
+          <span class="wi-arrow">→</span>
+          <div class="wi-corner-cell"><span>2C</span><input type="number" min="1" max="18" class="wi-c2" value="${c2}" placeholder="-" /></div>
+          <span class="wi-arrow">→</span>
+          <div class="wi-corner-cell"><span>3C</span><input type="number" min="1" max="18" class="wi-c3" value="${c3}" placeholder="-" /></div>
+          <span class="wi-arrow">→</span>
+          <div class="wi-corner-cell"><span>4C</span><input type="number" min="1" max="18" class="wi-c4" value="${c4}" placeholder="-" /></div>
+        </div>
+        <div class="wi-field-mini">
+          <span class="mini-lbl">${h[3]}</span>
+          <input type="number" class="wi-rating" value="${r.rating}" />
+        </div>
+        <div class="wi-field-mini">
+          <span class="mini-lbl">${h[4]}</span>
+          <input type="number" step="0.5" class="wi-budam" value="${r.wg_budam}" />
+        </div>
+        <div class="wi-odds-col">
+          <div class="odds-stepper">
+            <button type="button" class="odds-step-btn wi-odds-dec" title="-">−</button>
+            <input type="number" step="0.1" min="1.1" class="wi-odds" value="${r.win_odds ?? ""}" placeholder="-" />
+            <button type="button" class="odds-step-btn wi-odds-inc" title="+">+</button>
+          </div>
+        </div>
+      </div>`;
+    })
     .join("");
   const container = document.getElementById("whatif-container");
   container.innerHTML = header + rows;
@@ -1263,6 +1291,14 @@ async function init() {
       sorted[idx].wg_budam = Number(rowEl.querySelector(".wi-budam").value) || sorted[idx].wg_budam;
       const oddsStr = rowEl.querySelector(".wi-odds").value.trim();
       sorted[idx].win_odds = oddsStr ? Number(oddsStr) : null;
+      const parseC = (sel) => {
+        const v = rowEl.querySelector(sel)?.value.trim();
+        return v ? Number(v) : null;
+      };
+      sorted[idx].ord1c = parseC(".wi-c1");
+      sorted[idx].ord2c = parseC(".wi-c2");
+      sorted[idx].ord3c = parseC(".wi-c3");
+      sorted[idx].ord4c = parseC(".wi-c4");
     });
     const payload = {
       ...currentRacePayload,

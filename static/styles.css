@@ -398,23 +398,74 @@ tbody tr.top-pick-row { background: rgba(34, 197, 94, 0.07); }
 .row-gap { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 
 .two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 18px; }
-.whatif-row {
+.wi-corner-note {
+  font-size: 12px;
+  color: #4ade80;
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  background: rgba(34, 197, 94, 0.08);
+  border: 1px solid rgba(34, 197, 94, 0.25);
+  border-radius: 8px;
+}
+.whatif-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.whatif-header {
   display: grid;
-  grid-template-columns: 42px 1.2fr 70px 70px 136px;
+  grid-template-columns: 42px 1.2fr 210px 64px 64px 126px;
   gap: 8px;
   align-items: center;
-  padding: 6px 0;
+  padding: 6px 8px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
   border-bottom: 1px solid var(--border);
+}
+.whatif-row {
+  display: grid;
+  grid-template-columns: 42px 1.2fr 210px 64px 64px 126px;
+  gap: 8px;
+  align-items: center;
+  padding: 8px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid var(--border);
   font-size: 12px;
 }
-.whatif-row input { padding: 5px 7px; font-size: 12px; width: 100%; }
+.whatif-row input { padding: 5px 6px; font-size: 12px; width: 100%; text-align: center; }
+.wi-corners {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.wi-corner-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+.wi-corner-cell span {
+  font-size: 10px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.wi-corner-cell input {
+  width: 38px;
+  padding: 4px 2px;
+  font-size: 12px;
+}
+.wi-arrow { color: var(--muted); font-size: 11px; margin-top: 12px; }
+.wi-field-mini { display: flex; flex-direction: column; gap: 2px; }
+.wi-field-mini .mini-lbl { display: none; font-size: 10px; color: var(--muted); font-weight: 600; }
 .odds-stepper {
   display: flex;
   align-items: center;
   gap: 4px;
 }
 .odds-step-btn {
-  width: 26px;
+  width: 28px;
   height: 28px;
   border-radius: 6px;
   border: 1px solid var(--border);
@@ -428,6 +479,24 @@ tbody tr.top-pick-row { background: rgba(34, 197, 94, 0.07); }
   flex-shrink: 0;
 }
 .odds-step-btn:hover { background: var(--accent); border-color: var(--accent); }
+
+@media (max-width: 760px) {
+  .app-shell { padding: 14px 12px 40px; }
+  .form-grid { grid-template-columns: 1fr; }
+  .whatif-header { display: none; }
+  .whatif-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 8px;
+    padding: 12px 10px;
+  }
+  .whatif-row .wi-horse-col { flex: 1; min-width: 110px; }
+  .whatif-row .wi-odds-col { width: 132px; margin-left: auto; }
+  .whatif-row .wi-corners { width: 100%; justify-content: space-between; }
+  .whatif-row .wi-corner-cell input { width: 46px; }
+  .whatif-row .wi-field-mini { flex: 1; min-width: 72px; }
+  .whatif-row .wi-field-mini .mini-lbl { display: block; }
+}
 
 .alert {
   margin-top: 12px;

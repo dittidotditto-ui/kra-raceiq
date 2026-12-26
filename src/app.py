@@ -222,6 +222,10 @@ class RunnerInput(BaseModel):
     hr_name: str
     sire_name: str = ""
     running_style: str = ""
+    ord1c: int | None = None
+    ord2c: int | None = None
+    ord3c: int | None = None
+    ord4c: int | None = None
     training_score: float = 70.0
     age: int = 4
     sex: str = "수"
