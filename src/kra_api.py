@@ -49,9 +49,9 @@ RACE_RESULT_ENDPOINT = f"{KRA_BASE_URL}/racedetailresult/getracedetailresult"
 
 # KRA weekly schedule: weekday() -> Monday=0 ... Sunday=6
 KRA_WEEKDAY_MEETS: dict[int, list[int]] = {
-    4: [2, 3],        # Friday: Jeju, Busan-Gyeongnam
-    5: [1, 2, 4],     # Saturday: Seoul, Jeju, Yeongcheon
-    6: [1, 3, 4],     # Sunday: Seoul, Busan-Gyeongnam, Yeongcheon
+    4: [2, 3],     # Friday: Jeju, Busan-Gyeongnam
+    5: [1, 2],     # Saturday: Seoul, Jeju
+    6: [1, 3],     # Sunday: Seoul, Busan-Gyeongnam
 }
 
 
@@ -338,7 +338,7 @@ def get_upcoming_kra_dates(days_ahead: int = 14) -> list[dict[str, Any]]:
 
 
 class KRAOpenAPIClient:
-    def __init__(self, service_key: str | None = None, timeout: float = 18.0) -> None:
+    def __init__(self, service_key: str | None = None, timeout: float = 25.0) -> None:
         self.service_key = (service_key or get_saved_api_key() or os.getenv("KRA_API_KEY", "")).strip()
         self.timeout = timeout
 
@@ -363,8 +363,22 @@ class KRAOpenAPIClient:
         for page in range(1, max_pages + 1):
             p = {**params, "numOfRows": 100, "pageNo": page, "_type": "json"}
             url = self._build_url(endpoint, p)
-            resp = await client.get(url)
-            resp.raise_for_status()
+            resp = None
+            for attempt in range(2):
+                try:
+                    resp = await client.get(url)
+                    if resp.status_code in (500, 502, 503, 504) and attempt == 0:
+                        await asyncio.sleep(1.5)
+                        continue
+                    resp.raise_for_status()
+                    break
+                except (httpx.TimeoutException, httpx.TransportError):
+                    if attempt == 0:
+                        await asyncio.sleep(1.5)
+                        continue
+                    raise
+            if resp is None:
+                break
             items, total_count = _parse_kra_response(resp)
             if not items:
                 break
@@ -451,17 +465,28 @@ class KRAOpenAPIClient:
             raise ValueError("Missing KRA Open API service key (data.go.kr).")
 
         clean_date = rc_date.replace("-", "").strip()
-        meets_to_query = [meet] if meet is not None else [1, 2, 3, 4]
+        if meet is not None:
+            meets_to_query = [meet]
+        else:
+            try:
+                dt = datetime.strptime(clean_date[:8], "%Y%m%d").date()
+                meets_to_query = KRA_WEEKDAY_MEETS.get(dt.weekday(), [1, 2, 3])
+            except ValueError:
+                meets_to_query = [1, 2, 3]
         all_races: list[dict[str, Any]] = []
 
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             for m in meets_to_query:
-                items = await self._fetch_paginated(
-                    client,
-                    ENTRY_SHEET_ENDPOINT,
-                    {"meet": m, "rc_date": clean_date},
-                    max_pages=4,
-                )
+                try:
+                    items = await self._fetch_paginated(
+                        client,
+                        ENTRY_SHEET_ENDPOINT,
+                        {"meet": m, "rc_date": clean_date},
+                        max_pages=4,
+                    )
+                except Exception:
+                    # Never discard other tracks' races if one track errors or times out
+                    continue
                 if not items:
                     continue
                 entries = [
@@ -485,32 +510,20 @@ class KRAOpenAPIClient:
         clean_date = rc_date.replace("-", "").strip()
 
         async def _run(c: httpx.AsyncClient) -> list[dict[str, Any]]:
-            # Prefer API214_1 (full sectionals S1F/G3F/G1F, 2C-4C, moisture, weather, distance);
-            # fall back to racedetailresult if API214_1 is not enabled or throttled.
-            last_exc: Exception | None = None
-            for endpoint in (RACE_RESULT_PRIMARY_ENDPOINT, RACE_RESULT_ENDPOINT):
-                try:
-                    items = await self._fetch_paginated(
-                        c,
-                        endpoint,
-                        {"meet": meet, "rc_date": clean_date},
-                        max_pages=4,
-                    )
-                    if not items:
-                        continue
-                    entries = [
-                        _normalize_entry(it, clean_date, meet, 1, idx)
-                        for idx, it in enumerate(items, start=1)
-                    ]
-                    valid = [e for e in entries if e["ord"] is not None and e["ord"] > 0]
-                    if valid:
-                        return valid
-                except Exception as exc:
-                    last_exc = exc
-                    continue
-            if last_exc:
-                raise last_exc
-            return []
+            # Use verified racedetailresult/getracedetailresult directly (avoids wasted failing calls)
+            items = await self._fetch_paginated(
+                c,
+                RACE_RESULT_ENDPOINT,
+                {"meet": meet, "rc_date": clean_date},
+                max_pages=4,
+            )
+            if not items:
+                return []
+            entries = [
+                _normalize_entry(it, clean_date, meet, 1, idx)
+                for idx, it in enumerate(items, start=1)
+            ]
+            return [e for e in entries if e["ord"] is not None and e["ord"] > 0]
 
         if client is not None:
             return await _run(client)
