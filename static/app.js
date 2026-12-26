@@ -839,7 +839,16 @@ function renderWhatIfEditor() {
   }
   if (wSel) wSel.value = currentRacePayload.weather || "맑음";
   if (cSel) cSel.value = currentRacePayload.track_cond || "양호";
-  if (mInp) mInp.value = currentRacePayload.moisture_pct ?? 7;
+  if (mInp) {
+    const mVal = String(currentRacePayload.moisture_pct ?? 7);
+    if (!Array.from(mInp.options).some((o) => o.value === mVal)) {
+      const opt = document.createElement("option");
+      opt.value = mVal;
+      opt.textContent = `${mVal}%`;
+      mInp.appendChild(opt);
+    }
+    mInp.value = mVal;
+  }
 
   const sorted = [...currentRacePayload.entries].sort((a, b) => a.chul_no - b.chul_no);
   const h = t("wi_headers");
@@ -855,11 +864,37 @@ function renderWhatIfEditor() {
         <div><strong>${r.hr_name}</strong> <span class="muted">${r.jk_name}</span></div>
         <input type="number" class="wi-rating" value="${r.rating}" />
         <input type="number" step="0.5" class="wi-budam" value="${r.wg_budam}" />
-        <input type="number" step="0.1" class="wi-odds" value="${r.win_odds ?? ""}" placeholder="-" />
+        <div class="odds-stepper">
+          <button type="button" class="odds-step-btn wi-odds-dec" title="-">−</button>
+          <input type="number" step="0.1" min="1.1" class="wi-odds" value="${r.win_odds ?? ""}" placeholder="-" />
+          <button type="button" class="odds-step-btn wi-odds-inc" title="+">+</button>
+        </div>
       </div>`
     )
     .join("");
-  document.getElementById("whatif-container").innerHTML = header + rows;
+  const container = document.getElementById("whatif-container");
+  container.innerHTML = header + rows;
+  container.querySelectorAll(".odds-stepper").forEach((wrap) => {
+    const inp = wrap.querySelector(".wi-odds");
+    wrap.querySelector(".wi-odds-dec").addEventListener("click", () => {
+      const cur = Number(inp.value);
+      if (!inp.value || Number.isNaN(cur)) {
+        inp.value = "2.0";
+        return;
+      }
+      const step = cur > 5.0 ? 0.5 : 0.2;
+      inp.value = Math.max(1.1, Math.round((cur - step) * 10) / 10).toFixed(1);
+    });
+    wrap.querySelector(".wi-odds-inc").addEventListener("click", () => {
+      const cur = Number(inp.value);
+      if (!inp.value || Number.isNaN(cur)) {
+        inp.value = "2.0";
+        return;
+      }
+      const step = cur >= 5.0 ? 0.5 : 0.2;
+      inp.value = Math.min(99.9, Math.round((cur + step) * 10) / 10).toFixed(1);
+    });
+  });
 }
 
 async function refreshAll() {

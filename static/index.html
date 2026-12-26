@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>KRA RaceIQ — Korean Horse Racing Prediction System</title>
-  <link rel="stylesheet" href="/static/styles.css?v=16" />
+  <link rel="stylesheet" href="/static/styles.css?v=20" />
 </head>
 <body>
   <div class="app-shell">
@@ -305,7 +305,18 @@
           </div>
           <div class="field">
             <label for="wi-moisture" data-i18n="label_moisture">Moisture % (함수율)</label>
-            <input id="wi-moisture" type="number" min="1" max="30" value="7" />
+            <select id="wi-moisture">
+              <option value="3">3% — 건조 (Fast/Dry)</option>
+              <option value="5">5% — 건조 (Fast/Dry)</option>
+              <option value="7" selected>7% — 양호 (Good)</option>
+              <option value="9">9% — 양호 (Good)</option>
+              <option value="12">12% — 다습 (Moist)</option>
+              <option value="14">14% — 다습 (Moist)</option>
+              <option value="16">16% — 포화 (Muddy)</option>
+              <option value="18">18% — 포화 (Muddy)</option>
+              <option value="21">21% — 불량 (Sloppy)</option>
+              <option value="24">24% — 불량 (Sloppy)</option>
+            </select>
           </div>
         </div>
         <div id="whatif-container" class="whatif-list"></div>
@@ -372,6 +383,6 @@
     </footer>
   </div>
 
-  <script src="/static/app.js?v=19"></script>
+  <script src="/static/app.js?v=20"></script>
 </body>
 </html>
