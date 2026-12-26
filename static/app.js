@@ -653,9 +653,10 @@ function renderPrediction(data) {
   const weatherChip = currentLang === "ko"
     ? `${wIcon} 날씨: ${race.weather}`
     : `${wIcon} Weather: ${race.weather_en} (${race.weather})`;
+  const estTag = race.moisture_estimated ? (currentLang === "ko" ? " (기상추정)" : " (live wx est.)") : "";
   const trackChip = currentLang === "ko"
-    ? `💧 주로: ${race.track_cond} • 함수율 ${race.moisture_pct}%`
-    : `💧 Track: ${race.track_cond_en} (${race.track_cond}) • Moisture ${race.moisture_pct}%`;
+    ? `💧 주로: ${race.track_cond} • 함수율 ${race.moisture_pct}%${estTag}`
+    : `💧 Track: ${race.track_cond_en} (${race.track_cond}) • Moisture ${race.moisture_pct}%${estTag}`;
 
   document.getElementById("race-banner").innerHTML = `
     <div>

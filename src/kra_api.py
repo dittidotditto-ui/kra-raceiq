@@ -18,15 +18,10 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta, timezone
-
-KST = timezone(timedelta(hours=9))
-
-
-def today_kst() -> date:
-    return datetime.now(KST).date()
 from typing import Any
 
 import httpx
@@ -39,6 +34,94 @@ from .demo_data import (
     get_distance_category,
 )
 from .storage import get_saved_api_key
+
+KST = timezone(timedelta(hours=9))
+
+
+def today_kst() -> date:
+    return datetime.now(KST).date()
+
+
+# Exact GPS coordinates of all 4 KRA racecourses for real-time local weather & moisture estimation
+TRACK_COORDS: dict[int, tuple[float, float]] = {
+    1: (37.4480, 127.0145),  # Seoul (과천 렛츠런파크)
+    2: (33.4315, 126.4046),  # Jeju (제주 렛츠런파크)
+    3: (35.1518, 128.8825),  # Busan-Gyeongnam (부경 렛츠런파크)
+    4: (35.9154, 128.9182),  # Yeongcheon (영천 경마공원)
+}
+
+# 30-minute cache: meet -> (timestamp, {weather, track_cond, moisture_pct, precip_24h_mm, moisture_estimated})
+_WEATHER_CACHE: dict[int, tuple[float, dict[str, Any]]] = {}
+
+
+async def fetch_track_live_weather(meet: int, client: httpx.AsyncClient | None = None) -> dict[str, Any] | None:
+    """
+    Fetch real-time local weather & past-24h rainfall for the exact KRA racecourse
+    via Open-Meteo (free, no API key) to derive accurate weather & moisture % when
+    KRA entrySheet_2 omits them.
+    """
+    now = time.time()
+    cached = _WEATHER_CACHE.get(meet)
+    if cached and (now - cached[0]) < 1800:
+        return cached[1]
+
+    lat, lon = TRACK_COORDS.get(meet, TRACK_COORDS[1])
+    url = (
+        f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
+        "&current=weather_code,relative_humidity_2m,precipitation"
+        "&hourly=precipitation&past_days=1&forecast_days=1&timezone=Asia%2FSeoul"
+    )
+    try:
+        if client is not None:
+            resp = await client.get(url, timeout=8.0)
+        else:
+            async with httpx.AsyncClient(timeout=8.0) as c:
+                resp = await c.get(url)
+        resp.raise_for_status()
+        data = resp.json()
+    except Exception:
+        return cached[1] if cached else None
+
+    cur = data.get("current", {})
+    wmo = int(cur.get("weather_code", 0) or 0)
+    rh = float(cur.get("relative_humidity_2m", 55) or 55)
+    hourly_p = data.get("hourly", {}).get("precipitation", []) or []
+    precip_24h = sum(float(x or 0.0) for x in hourly_p[-24:]) if hourly_p else float(cur.get("precipitation", 0.0) or 0.0)
+
+    if wmo in (71, 73, 75, 77, 85, 86):
+        weather = "눈"
+    elif wmo in (51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82, 95, 96, 99):
+        weather = "비"
+    elif wmo in (2, 3, 45, 48):
+        weather = "흐림"
+    else:
+        weather = "맑음"
+
+    if precip_24h >= 25.0:
+        moisture_pct = min(24, int(round(20 + (precip_24h - 25.0) * 0.15)))
+        track_cond = "불량"
+    elif precip_24h >= 12.0:
+        moisture_pct = int(round(15 + (precip_24h - 12.0) * 0.35))
+        track_cond = "포화"
+    elif precip_24h >= 4.0:
+        moisture_pct = int(round(10 + (precip_24h - 4.0) * 0.55))
+        track_cond = "다습"
+    elif precip_24h >= 0.5 or rh >= 75:
+        moisture_pct = int(round(6 + min(precip_24h * 0.8, 2.5) + (1 if rh >= 80 else 0)))
+        track_cond = "양호"
+    else:
+        moisture_pct = 3 if rh < 45 else (4 if rh < 60 else 5)
+        track_cond = "건조"
+
+    result = {
+        "weather": weather,
+        "track_cond": track_cond,
+        "moisture_pct": int(max(2, min(25, moisture_pct))),
+        "precip_24h_mm": round(precip_24h, 1),
+        "moisture_estimated": True,
+    }
+    _WEATHER_CACHE[meet] = (now, result)
+    return result
 
 KRA_BASE_URL = "https://apis.data.go.kr/B551015"
 ENTRY_SHEET_ENDPOINT = f"{KRA_BASE_URL}/API26_2/entrySheet_2"
@@ -187,27 +270,36 @@ def _normalize_entry(it: dict[str, Any], clean_date: str, meet: int, default_rc_
     ord2c = _safe_int(_get("ord2c", "passOrd2c", "ord_2c"), 0)
     ord3c = _safe_int(_get("ord3c", "passOrd3c", "ord_3c"), 0)
     ord4c = _safe_int(_get("ord4c", "passOrd4c", "ord_4c"), 0)
-    track_cond_raw = str(_get("track", "track_cond") or "양호").strip()
-    track_cond = "양호"
+    track_cond_raw = str(_get("track", "track_cond") or "").strip()
+    track_cond = ""
     for cond_key in TRACK_CONDITION_EN:
         if cond_key in track_cond_raw:
             track_cond = cond_key
             break
 
     moisture_pct = _safe_int(_get("water", "moisture_pct"), -1)
-    if moisture_pct < 0:
+    if moisture_pct < 0 and track_cond_raw:
         m_pct = re.search(r"(\d+)\s*%", track_cond_raw)
         if m_pct:
             moisture_pct = int(m_pct.group(1))
-        else:
-            lo, hi = MOISTURE_RANGE_BY_COND.get(track_cond, (6, 9))
-            moisture_pct = (lo + hi) // 2
 
-    weather = str(_get("weath", "weather") or "맑음").strip()
+    weather_raw = str(_get("weath", "weather") or "").strip()
+    weather = ""
     for w_key in WEATHER_EN:
-        if w_key in weather:
+        if w_key in weather_raw:
             weather = w_key
             break
+
+    has_official_weather = bool(weather)
+    has_official_moisture = moisture_pct >= 0
+
+    if not track_cond:
+        track_cond = "양호"
+    if not weather:
+        weather = "맑음"
+    if moisture_pct < 0:
+        lo, hi = MOISTURE_RANGE_BY_COND.get(track_cond, (6, 9))
+        moisture_pct = (lo + hi) // 2
 
     sire_name = str(
         _get("sireName", "buName", "fHrName", "fatherName", "hrSire", "sire_name") or ""
@@ -248,6 +340,8 @@ def _normalize_entry(it: dict[str, Any], clean_date: str, meet: int, default_rc_
         "weather": weather,
         "track_cond": track_cond,
         "moisture_pct": moisture_pct,
+        "_has_official_weather": has_official_weather,
+        "_has_official_moisture": has_official_moisture,
         "chul_no": chul_no,
         "hr_no": str(_get("hrNo", "hr_no") or f"KRA{meet}_{chul_no}").strip(),
         "hr_name": str(_get("hrName", "hr_name") or f"Horse #{chul_no}").strip(),
@@ -310,6 +404,7 @@ def _group_entries_into_races(entries: list[dict[str, Any]], source: str) -> lis
                 "track_cond": first["track_cond"],
                 "track_cond_en": TRACK_CONDITION_EN.get(first["track_cond"], first["track_cond"]),
                 "moisture_pct": first.get("moisture_pct", 7),
+                "moisture_estimated": bool(first.get("_moisture_estimated", False)),
                 "n_runners": len(group),
                 "source": source,
                 "entries": group,
@@ -452,6 +547,15 @@ class KRAOpenAPIClient:
             _normalize_entry(it, clean_date, meet, rc_no, idx)
             for idx, it in enumerate(items, start=1)
         ]
+        if entries and not entries[0].get("_has_official_moisture"):
+            live_w = await fetch_track_live_weather(meet)
+            if live_w:
+                for e in entries:
+                    if not e.get("_has_official_weather"):
+                        e["weather"] = live_w["weather"]
+                    e["track_cond"] = live_w["track_cond"]
+                    e["moisture_pct"] = live_w["moisture_pct"]
+                    e["_moisture_estimated"] = True
         races = _group_entries_into_races(entries, source="kra_open_api")
         return races[0]
 
@@ -493,6 +597,15 @@ class KRAOpenAPIClient:
                     _normalize_entry(it, clean_date, m, 1, idx)
                     for idx, it in enumerate(items, start=1)
                 ]
+                if entries and not entries[0].get("_has_official_moisture"):
+                    live_w = await fetch_track_live_weather(m, client=client)
+                    if live_w:
+                        for e in entries:
+                            if not e.get("_has_official_weather"):
+                                e["weather"] = live_w["weather"]
+                            e["track_cond"] = live_w["track_cond"]
+                            e["moisture_pct"] = live_w["moisture_pct"]
+                            e["_moisture_estimated"] = True
                 all_races.extend(_group_entries_into_races(entries, source="kra_open_api"))
 
         return all_races

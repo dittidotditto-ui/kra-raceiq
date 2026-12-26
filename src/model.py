@@ -953,6 +953,7 @@ def predict_race(bundle: ModelBundle, race_data: dict[str, Any]) -> dict[str, An
             "track_cond": track_cond,
             "track_cond_en": TRACK_CONDITION_EN.get(track_cond, track_cond),
             "moisture_pct": int(race_data.get("moisture_pct", X_race["moisture_pct"].iloc[0])),
+            "moisture_estimated": bool(race_data.get("moisture_estimated", False)),
             "pace_summary": pace_summary,
             "model_used": model_used,
             "completeness_pct": completeness_pct,
