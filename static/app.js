@@ -826,7 +826,16 @@ function renderWhatIfEditor() {
   const mInp = document.getElementById("wi-moisture");
   if (meetSel) meetSel.value = String(currentRacePayload.meet || 1);
   if (distInp) distInp.value = currentRacePayload.rc_dist || 1200;
-  if (gradeInp) gradeInp.value = currentRacePayload.grade || "국4등급";
+  if (gradeInp) {
+    const gVal = currentRacePayload.grade || "국4등급";
+    if (!Array.from(gradeInp.options).some((o) => o.value === gVal)) {
+      const opt = document.createElement("option");
+      opt.value = gVal;
+      opt.textContent = gVal;
+      gradeInp.appendChild(opt);
+    }
+    gradeInp.value = gVal;
+  }
   if (wSel) wSel.value = currentRacePayload.weather || "맑음";
   if (cSel) cSel.value = currentRacePayload.track_cond || "양호";
   if (mInp) mInp.value = currentRacePayload.moisture_pct ?? 7;

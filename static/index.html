@@ -262,7 +262,27 @@
           </div>
           <div class="field">
             <label for="wi-grade" data-i18n="label_grade">Grade</label>
-            <input id="wi-grade" type="text" value="국4등급" />
+            <select id="wi-grade">
+              <optgroup label="Seoul / Busan / Yeongcheon (Thoroughbred)">
+                <option value="국6등급">국6등급 (Class 6 Domestic)</option>
+                <option value="국5등급">국5등급 (Class 5 Domestic)</option>
+                <option value="국4등급">국4등급 (Class 4 Domestic)</option>
+                <option value="혼4등급">혼4등급 (Class 4 Mixed)</option>
+                <option value="국3등급">국3등급 (Class 3 Domestic)</option>
+                <option value="혼3등급">혼3등급 (Class 3 Mixed)</option>
+                <option value="2등급">2등급 (Class 2)</option>
+                <option value="1등급">1등급 (Class 1)</option>
+                <option value="OPEN">OPEN (대상/특별경주)</option>
+              </optgroup>
+              <optgroup label="Jeju (제주)">
+                <option value="제6등급">제6등급 (Jeju Class 6)</option>
+                <option value="제5등급">제5등급 (Jeju Class 5)</option>
+                <option value="제4등급">제4등급 (Jeju Class 4)</option>
+                <option value="제3등급">제3등급 (Jeju Class 3)</option>
+                <option value="제2등급">제2등급 (Jeju Class 2)</option>
+                <option value="제1등급">제1등급 (Jeju Class 1)</option>
+              </optgroup>
+            </select>
           </div>
           <div class="field">
             <label for="wi-weather" data-i18n="label_weather">Weather (날씨)</label>
@@ -352,6 +372,6 @@
     </footer>
   </div>
 
-  <script src="/static/app.js?v=17"></script>
+  <script src="/static/app.js?v=18"></script>
 </body>
 </html>
