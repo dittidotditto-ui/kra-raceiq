@@ -53,7 +53,7 @@ const I18N = {
     th_gate: "Gate",
     th_horse: "Horse / Bloodline (마명·혈통)",
     th_style: "Style (전개)",
-    th_sectionals: "S1F / G3F / G1F · 2C-3C-4C · Time",
+    th_sectionals: "S1F / G3F / G1F · 1C-4C · Time",
     th_train: "Fitness (/100)",
     th_jk: "Jockey / Trainer",
     th_rating: "Rating",
@@ -198,7 +198,7 @@ const I18N = {
     th_gate: "게이트",
     th_horse: "마명 / 말혈통 (부마)",
     th_style: "전개 스타일",
-    th_sectionals: "S1F·G3F·G1F / 2C-3C-4C · 기록",
+    th_sectionals: "S1F·G3F·G1F / 1C-4C · 기록",
     th_train: "컨디션 (/100)",
     th_jk: "기수 / 조교사",
     th_rating: "레이팅",
@@ -746,7 +746,7 @@ function renderPrediction(data) {
       const secLine1 = secParts.length ? secParts.join(" · ") : (p.avg_speed_mps ? `${p.avg_speed_mps} m/s` : "-");
       const timeLabel = currentLang === "ko" ? "기록" : "Time";
       const secParts2 = [];
-      if (p.last_corners) secParts2.push(`2C-3C-4C: ${p.last_corners}`);
+      if (p.last_corners) secParts2.push(`1C-4C: ${p.last_corners}`);
       if (p.final_time) secParts2.push(`${timeLabel} ${p.final_time}`);
       const secLine2 = secParts2.length ? secParts2.join(" · ") : (currentLang === "ko" ? "과거 기록 없음" : "No prior time");
       return `

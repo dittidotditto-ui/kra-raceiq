@@ -244,12 +244,12 @@ class HistoricalStatsTracker:
         g1fs = [s["g1f"] for s in recent if s.get("g1f")]
         speeds = [s["speed_mps"] for s in recent if s.get("speed_mps")]
 
-        # Last race corners (2C-3C-4C)
+        # Last race corners (1C-2C-3C-4C) — only from real corner passing orders
         last_c = None
         for s in reversed(recent):
-            c2, c3, c4 = s.get("ord2c"), s.get("ord3c"), s.get("ord4c")
-            if any(x for x in (c2, c3, c4)):
-                last_c = f"{c2 or '-'}-{c3 or '-'}-{c4 or '-'}"
+            c1, c2, c3, c4 = s.get("ord1c"), s.get("ord2c"), s.get("ord3c"), s.get("ord4c")
+            if any(x for x in (c1, c2, c3, c4)):
+                last_c = f"{c1 or '-'}-{c2 or '-'}-{c3 or '-'}-{c4 or '-'}"
                 break
 
         # Final time at same distance if available, else most recent race time
@@ -434,9 +434,17 @@ class HistoricalStatsTracker:
             dist_cat_ko, _ = get_distance_category(rc_dist)
             cond = str(row.get("track_cond", "양호") or "양호")
 
-            ord1c = row.get("ord1c")
-            if ord1c is not None and not pd.isna(ord1c) and float(ord1c) > 0:
-                early_rel = float(ord1c) / n_runners
+            # Use earliest real corner (1C -> 2C -> 3C -> 4C) for running style
+            early_c = next(
+                (
+                    float(row.get(k))
+                    for k in ("ord1c", "ord2c", "ord3c", "ord4c")
+                    if row.get(k) is not None and not pd.isna(row.get(k)) and float(row.get(k)) > 0
+                ),
+                0.0,
+            )
+            if early_c > 0:
+                early_rel = early_c / n_runners
             else:
                 st = str(row.get("running_style") or "")
                 early_rel = 0.2 if st == "선행" else (0.85 if st == "추입" else (0.5 if st == "선입" else 0.0))
@@ -448,6 +456,7 @@ class HistoricalStatsTracker:
             s1f_v = row.get("s1f")
             g3f_v = row.get("g3f")
             g1f_v = row.get("g1f")
+            o1_v = row.get("ord1c")
             o2_v = row.get("ord2c")
             o3_v = row.get("ord3c")
             o4_v = row.get("ord4c")
@@ -459,6 +468,7 @@ class HistoricalStatsTracker:
                     "s1f": float(s1f_v) if s1f_v is not None and not pd.isna(s1f_v) and float(s1f_v) > 0 else None,
                     "g3f": float(g3f_v) if g3f_v is not None and not pd.isna(g3f_v) and float(g3f_v) > 0 else None,
                     "g1f": float(g1f_v) if g1f_v is not None and not pd.isna(g1f_v) and float(g1f_v) > 0 else None,
+                    "ord1c": int(o1_v) if o1_v is not None and not pd.isna(o1_v) and int(o1_v) > 0 else None,
                     "ord2c": int(o2_v) if o2_v is not None and not pd.isna(o2_v) and int(o2_v) > 0 else None,
                     "ord3c": int(o3_v) if o3_v is not None and not pd.isna(o3_v) and int(o3_v) > 0 else None,
                     "ord4c": int(o4_v) if o4_v is not None and not pd.isna(o4_v) and int(o4_v) > 0 else None,

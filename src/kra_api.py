@@ -158,9 +158,13 @@ async def fetch_track_live_weather(meet: int, client: httpx.AsyncClient | None =
 
 KRA_BASE_URL = "https://apis.data.go.kr/B551015"
 ENTRY_SHEET_ENDPOINT = f"{KRA_BASE_URL}/API26_2/entrySheet_2"
-# Primary: API214_1 (한국마사회 경주성적정보) includes S1F, G3F, G1F, 2C-4C, Weather, Moisture %, Distance, Odds!
-RACE_RESULT_PRIMARY_ENDPOINT = f"{KRA_BASE_URL}/API214_1/raceDetailResult_1"
-# Fallback: racedetailresult (한국마사회 경주별상세성적표)
+# KRA Race Result endpoints:
+# - API4_3 / API4_2 (한국마사회 경주성적정보): includes real 1C-4C corners (ord1c..ord4c) + S1F/G3F/G1F
+# - racedetailresult/getracedetailresult (한국마사회 경주별상세성적표): verified fallback (rcTime, plc, hrRating)
+RACE_RESULT_CORNER_ENDPOINTS = (
+    f"{KRA_BASE_URL}/API4_3/raceResult_3",
+    f"{KRA_BASE_URL}/API4_2/raceResult_2",
+)
 RACE_RESULT_ENDPOINT = f"{KRA_BASE_URL}/racedetailresult/getracedetailresult"
 
 # KRA weekly schedule: weekday() -> Monday=0 ... Sunday=6
@@ -300,9 +304,26 @@ def _normalize_entry(it: dict[str, Any], clean_date: str, meet: int, default_rc_
     s1f = _safe_float(_get("s1f", "seS1fAccTime", "s1fTime", "s1f_time"), 0.0)
     g3f = _safe_float(_get("g3f", "seG3fAccTime", "g3fTime", "g3f_time"), 0.0)
     g1f = _safe_float(_get("g1f", "seG1fAccTime", "g1fTime", "g1f_time"), 0.0)
+    # Real corner passing orders (1C, 2C, 3C, 4C) — DO NOT use `stOrd` (start/sort order, not a corner!)
+    ord1c_real = _safe_int(_get("ord1c", "passOrd1c", "ord_1c", "ordB1f"), 0)
     ord2c = _safe_int(_get("ord2c", "passOrd2c", "ord_2c"), 0)
     ord3c = _safe_int(_get("ord3c", "passOrd3c", "ord_3c"), 0)
     ord4c = _safe_int(_get("ord4c", "passOrd4c", "ord_4c"), 0)
+    # Earliest available real corner position (for sprints where 1C/2C are 0, use 3C or 4C)
+    early_corner = 0
+    for c_val in (ord1c_real, ord2c, ord3c, ord4c):
+        if c_val > 0:
+            early_corner = c_val
+            break
+
+    running_style = str(_get("running_style") or "").strip()
+    if not running_style and early_corner > 0:
+        if early_corner <= 3:
+            running_style = "선행"
+        elif early_corner <= 6:
+            running_style = "선입"
+        else:
+            running_style = "추입"
     track_cond_raw = str(_get("track", "track_cond") or "").strip()
     track_cond = ""
     for cond_key in TRACK_CONDITION_EN:
@@ -338,22 +359,6 @@ def _normalize_entry(it: dict[str, Any], clean_date: str, meet: int, default_rc_
         _get("sireName", "buName", "fHrName", "fatherName", "hrSire", "sire_name") or ""
     ).strip()
 
-    ord1c = 0
-    for key in ("ordS1f", "stOrd", "ord1c", "ord2c", "ord3c", "ord4c", "passOrd1c", "passOrd3c"):
-        val = _safe_int(_get(key), 0)
-        if val > 0:
-            ord1c = val
-            break
-
-    running_style = str(_get("running_style") or "").strip()
-    if not running_style and ord1c > 0:
-        if ord1c <= 3:
-            running_style = "선행"
-        elif ord1c <= 6:
-            running_style = "선입"
-        else:
-            running_style = "추입"
-
     tr_raw = _get("training_score", "trCnt", "trnCnt")
     training_score = _safe_float(tr_raw, 0.0) if tr_raw not in (None, "", "0", 0) else 0.0
     rc_dist = _safe_int(_get("rcDist", "rc_dist"), 1200)
@@ -380,7 +385,7 @@ def _normalize_entry(it: dict[str, Any], clean_date: str, meet: int, default_rc_
         "hr_name": str(_get("hrName", "hr_name") or f"Horse #{chul_no}").strip(),
         "sire_name": sire_name,
         "running_style": running_style,
-        "ord1c": ord1c if ord1c > 0 else None,
+        "ord1c": ord1c_real if ord1c_real > 0 else None,
         "ord2c": ord2c if ord2c > 0 else None,
         "ord3c": ord3c if ord3c > 0 else None,
         "ord4c": ord4c if ord4c > 0 else None,
@@ -528,7 +533,7 @@ class KRAOpenAPIClient:
 
         last_err: Exception | None = None
         async with httpx.AsyncClient(timeout=self.timeout) as client:
-            for endpoint in (RACE_RESULT_PRIMARY_ENDPOINT, RACE_RESULT_ENDPOINT):
+            for endpoint in (*RACE_RESULT_CORNER_ENDPOINTS, RACE_RESULT_ENDPOINT):
                 try:
                     url = self._build_url(
                         endpoint,
@@ -656,13 +661,20 @@ class KRAOpenAPIClient:
         clean_date = rc_date.replace("-", "").strip()
 
         async def _run(c: httpx.AsyncClient) -> list[dict[str, Any]]:
-            # Use verified racedetailresult/getracedetailresult directly (avoids wasted failing calls)
-            items = await self._fetch_paginated(
-                c,
-                RACE_RESULT_ENDPOINT,
-                {"meet": meet, "rc_date": clean_date},
-                max_pages=4,
-            )
+            # Try corner-rich API4_3 / API4_2 first if enabled on user's key, else use verified getracedetailresult
+            items: list[dict[str, Any]] = []
+            for ep in (*RACE_RESULT_CORNER_ENDPOINTS, RACE_RESULT_ENDPOINT):
+                try:
+                    items = await self._fetch_paginated(
+                        c,
+                        ep,
+                        {"meet": meet, "rc_date": clean_date},
+                        max_pages=4,
+                    )
+                    if items:
+                        break
+                except Exception:
+                    continue
             if not items:
                 return []
             entries = [
