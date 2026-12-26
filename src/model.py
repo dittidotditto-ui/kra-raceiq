@@ -821,19 +821,52 @@ def predict_race(bundle: ModelBundle, race_data: dict[str, Any]) -> dict[str, An
     t_models = getattr(bundle, "track_models", None) or {}
     t_info = TRACKS.get(meet_val, TRACKS[1])
 
+    # Always start from the Fundamental Model, then blend with live Market Odds via
+    # Benter log-odds pooling whenever live odds are entered (ensures What-If / Quick Live Odds
+    # always actively update Win %, Top-3 %, and Trifecta even when historical API lacked winOdds).
     if meet_val in t_models:
         tm_entry = t_models[meet_val]
-        m_win = tm_entry["win"] if has_live_odds else tm_entry["fund_win"]
-        m_top3 = tm_entry["top3"] if has_live_odds else tm_entry["fund_top3"]
-        model_used = f"Dedicated {t_info['name_en']} Model" + (" (+Live Odds)" if has_live_odds else " (Fundamental)")
+        m_win = tm_entry["fund_win"]
+        m_top3 = tm_entry["fund_top3"]
+        model_used = f"Dedicated {t_info['name_en']} Model" + (" (+Live Odds Blend)" if has_live_odds else " (Fundamental)")
     else:
-        m_win = bundle.win_model if has_live_odds else bundle.fundamental_win_model
-        m_top3 = bundle.top3_model if has_live_odds else bundle.fundamental_top3_model
-        model_used = "Unified KRA Model" + (" (+Live Odds)" if has_live_odds else " (Fundamental)")
+        m_win = bundle.fundamental_win_model
+        m_top3 = bundle.fundamental_top3_model
+        model_used = "Unified KRA Model" + (" (+Live Odds Blend)" if has_live_odds else " (Fundamental)")
 
-    win_probs = m_win.predict_race_probs(X_race)
+    fund_win_probs = m_win.predict_race_probs(X_race)
     raw_top3 = m_top3.predict_probs(X_race)
-    top3_probs = _normalize_top3_probs(raw_top3, len(entries))
+    fund_top3_probs = _normalize_top3_probs(raw_top3, len(entries))
+
+    if has_live_odds:
+        # Build clean market-implied win distribution (missing individual odds fall back to fundamental prob)
+        mkt_raw = np.array(
+            [
+                (1.0 / float(e["win_odds"]))
+                if (e.get("win_odds") is not None and not pd.isna(e.get("win_odds")) and float(e["win_odds"]) > 1.0)
+                else float(fund_win_probs[i])
+                for i, e in enumerate(entries)
+            ],
+            dtype=float,
+        )
+        mkt_probs = mkt_raw / max(float(np.sum(mkt_raw)), 1e-9)
+
+        # Benter log-odds blend: 45% Fundamental AI + 55% Live Market Odds
+        alpha = 0.55
+        log_blend = (1.0 - alpha) * np.log(np.clip(fund_win_probs, 1e-5, 1.0)) + alpha * np.log(
+            np.clip(mkt_probs, 1e-5, 1.0)
+        )
+        log_blend -= np.max(log_blend)
+        exp_blend = np.exp(log_blend)
+        win_probs = exp_blend / np.sum(exp_blend)
+
+        # Update Top-3 probabilities consistently with market-blended win strength
+        mkt_top3_est = _normalize_top3_probs(np.power(mkt_probs, 0.65), len(entries))
+        top3_probs = _normalize_top3_probs((1.0 - alpha) * fund_top3_probs + alpha * mkt_top3_est, len(entries))
+    else:
+        win_probs = fund_win_probs
+        top3_probs = fund_top3_probs
+
     top3_probs = np.maximum(top3_probs, np.minimum(win_probs * 1.15, 0.98))
 
     # Data completeness & uncertainty-adjusted EV threshold
