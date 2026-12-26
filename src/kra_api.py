@@ -54,11 +54,37 @@ TRACK_COORDS: dict[int, tuple[float, float]] = {
 _WEATHER_CACHE: dict[int, tuple[float, dict[str, Any]]] = {}
 
 
+def _derive_track_moisture(weather: str, precip_mm: float, rh: float) -> dict[str, Any]:
+    if precip_mm >= 25.0:
+        moisture_pct = min(24, int(round(20 + (precip_mm - 25.0) * 0.15)))
+        track_cond = "불량"
+    elif precip_mm >= 12.0:
+        moisture_pct = int(round(15 + (precip_mm - 12.0) * 0.35))
+        track_cond = "포화"
+    elif precip_mm >= 4.0:
+        moisture_pct = int(round(10 + (precip_mm - 4.0) * 0.55))
+        track_cond = "다습"
+    elif precip_mm >= 0.5 or rh >= 75:
+        moisture_pct = int(round(6 + min(precip_mm * 0.8, 2.5) + (1 if rh >= 80 else 0)))
+        track_cond = "양호"
+    else:
+        moisture_pct = 3 if rh < 45 else (4 if rh < 60 else 5)
+        track_cond = "건조"
+
+    return {
+        "weather": weather,
+        "track_cond": track_cond,
+        "moisture_pct": int(max(2, min(25, moisture_pct))),
+        "precip_24h_mm": round(precip_mm, 1),
+        "moisture_estimated": True,
+    }
+
+
 async def fetch_track_live_weather(meet: int, client: httpx.AsyncClient | None = None) -> dict[str, Any] | None:
     """
-    Fetch real-time local weather & past-24h rainfall for the exact KRA racecourse
-    via Open-Meteo (free, no API key) to derive accurate weather & moisture % when
-    KRA entrySheet_2 omits them.
+    Fetch real-time local weather & rainfall for the exact KRA racecourse:
+    1) Primary: Open-Meteo (exact 24h rainfall + humidity)
+    2) Fallback: MET Norway (api.met.no — never rate-limits cloud IPs like Render)
     """
     now = time.time()
     cached = _WEATHER_CACHE.get(meet)
@@ -66,62 +92,69 @@ async def fetch_track_live_weather(meet: int, client: httpx.AsyncClient | None =
         return cached[1]
 
     lat, lon = TRACK_COORDS.get(meet, TRACK_COORDS[1])
-    url = (
-        f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
-        "&current=weather_code,relative_humidity_2m,precipitation"
-        "&hourly=precipitation&past_days=1&forecast_days=1&timezone=Asia%2FSeoul"
-    )
-    try:
+
+    async def _get_json(url: str, headers: dict[str, str] | None = None) -> dict[str, Any]:
         if client is not None:
-            resp = await client.get(url, timeout=8.0)
+            r = await client.get(url, headers=headers, timeout=10.0)
         else:
-            async with httpx.AsyncClient(timeout=8.0) as c:
-                resp = await c.get(url)
-        resp.raise_for_status()
-        data = resp.json()
+            async with httpx.AsyncClient(timeout=10.0) as c:
+                r = await c.get(url, headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    # 1. Try Open-Meteo
+    try:
+        om_url = (
+            f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
+            "&current=weather_code,relative_humidity_2m,precipitation"
+            "&hourly=precipitation&past_days=1&forecast_days=1&timezone=Asia%2FSeoul"
+        )
+        data = await _get_json(om_url)
+        cur = data.get("current", {})
+        wmo = int(cur.get("weather_code", 0) or 0)
+        rh = float(cur.get("relative_humidity_2m", 55) or 55)
+        hourly_p = data.get("hourly", {}).get("precipitation", []) or []
+        precip_24h = sum(float(x or 0.0) for x in hourly_p[-24:]) if hourly_p else float(cur.get("precipitation", 0.0) or 0.0)
+        if wmo in (71, 73, 75, 77, 85, 86):
+            weather = "눈"
+        elif wmo in (51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82, 95, 96, 99):
+            weather = "비"
+        elif wmo in (2, 3, 45, 48):
+            weather = "흐림"
+        else:
+            weather = "맑음"
+        result = _derive_track_moisture(weather, precip_24h, rh)
+        _WEATHER_CACHE[meet] = (now, result)
+        return result
+    except Exception:
+        pass
+
+    # 2. Fallback: MET Norway (reliable on cloud hosting IPs like Render)
+    try:
+        met_url = f"https://api.met.no/weatherapi/locationforecast/2.0/compact?lat={lat}&lon={lon}"
+        data = await _get_json(
+            met_url,
+            headers={"User-Agent": "KRARaceIQ/2.0 https://github.com/dittidotditto-ui/kra-raceiq"},
+        )
+        ts0 = data["properties"]["timeseries"][0]["data"]
+        rh = float(ts0["instant"]["details"].get("relative_humidity", 55) or 55)
+        n1 = ts0.get("next_1_hours") or ts0.get("next_6_hours") or {}
+        n6 = ts0.get("next_6_hours") or n1
+        sym = str(n1.get("summary", {}).get("symbol_code", "")).lower()
+        precip = float(n6.get("details", {}).get("precipitation_amount", 0.0) or 0.0)
+        if "snow" in sym or "sleet" in sym:
+            weather = "눈"
+        elif "rain" in sym or "drizzle" in sym:
+            weather = "비"
+        elif "cloud" in sym or "fog" in sym:
+            weather = "흐림"
+        else:
+            weather = "맑음"
+        result = _derive_track_moisture(weather, precip, rh)
+        _WEATHER_CACHE[meet] = (now, result)
+        return result
     except Exception:
         return cached[1] if cached else None
-
-    cur = data.get("current", {})
-    wmo = int(cur.get("weather_code", 0) or 0)
-    rh = float(cur.get("relative_humidity_2m", 55) or 55)
-    hourly_p = data.get("hourly", {}).get("precipitation", []) or []
-    precip_24h = sum(float(x or 0.0) for x in hourly_p[-24:]) if hourly_p else float(cur.get("precipitation", 0.0) or 0.0)
-
-    if wmo in (71, 73, 75, 77, 85, 86):
-        weather = "눈"
-    elif wmo in (51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82, 95, 96, 99):
-        weather = "비"
-    elif wmo in (2, 3, 45, 48):
-        weather = "흐림"
-    else:
-        weather = "맑음"
-
-    if precip_24h >= 25.0:
-        moisture_pct = min(24, int(round(20 + (precip_24h - 25.0) * 0.15)))
-        track_cond = "불량"
-    elif precip_24h >= 12.0:
-        moisture_pct = int(round(15 + (precip_24h - 12.0) * 0.35))
-        track_cond = "포화"
-    elif precip_24h >= 4.0:
-        moisture_pct = int(round(10 + (precip_24h - 4.0) * 0.55))
-        track_cond = "다습"
-    elif precip_24h >= 0.5 or rh >= 75:
-        moisture_pct = int(round(6 + min(precip_24h * 0.8, 2.5) + (1 if rh >= 80 else 0)))
-        track_cond = "양호"
-    else:
-        moisture_pct = 3 if rh < 45 else (4 if rh < 60 else 5)
-        track_cond = "건조"
-
-    result = {
-        "weather": weather,
-        "track_cond": track_cond,
-        "moisture_pct": int(max(2, min(25, moisture_pct))),
-        "precip_24h_mm": round(precip_24h, 1),
-        "moisture_estimated": True,
-    }
-    _WEATHER_CACHE[meet] = (now, result)
-    return result
 
 KRA_BASE_URL = "https://apis.data.go.kr/B551015"
 ENTRY_SHEET_ENDPOINT = f"{KRA_BASE_URL}/API26_2/entrySheet_2"
