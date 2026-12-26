@@ -891,9 +891,10 @@ function renderWhatIfEditor() {
           <input type="number" step="0.5" class="wi-budam" value="${r.wg_budam}" />
         </div>
         <div class="wi-odds-col">
+          <span class="mini-lbl odds-lbl">${currentLang === "ko" ? "단승 배당 (배)" : "Win Odds (x)"}</span>
           <div class="odds-stepper">
             <button type="button" class="odds-step-btn wi-odds-dec" title="-">−</button>
-            <input type="number" step="0.1" min="1.1" class="wi-odds" value="${r.win_odds ?? ""}" placeholder="-" />
+            <input type="number" step="0.1" min="1.1" class="wi-odds" value="${r.win_odds ?? ""}" placeholder="${currentLang === "ko" ? "배당 입력" : "Odds"}" />
             <button type="button" class="odds-step-btn wi-odds-inc" title="+">+</button>
           </div>
         </div>

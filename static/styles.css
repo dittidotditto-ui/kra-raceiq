@@ -458,7 +458,9 @@ tbody tr.top-pick-row { background: rgba(34, 197, 94, 0.07); }
 }
 .wi-arrow { color: var(--muted); font-size: 11px; margin-top: 12px; }
 .wi-field-mini { display: flex; flex-direction: column; gap: 2px; }
-.wi-field-mini .mini-lbl { display: none; font-size: 10px; color: var(--muted); font-weight: 600; }
+.wi-field-mini .mini-lbl,
+.wi-odds-col .mini-lbl { display: none; font-size: 11px; color: var(--muted); font-weight: 600; }
+.wi-odds-col .odds-lbl { color: #fbbf24; }
 .odds-stepper {
   display: flex;
   align-items: center;
@@ -492,7 +494,8 @@ tbody tr.top-pick-row { background: rgba(34, 197, 94, 0.07); }
   }
   .whatif-row .wi-horse-col { flex: 1; min-width: 120px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .whatif-row .wi-horse-col strong { white-space: nowrap; }
-  .whatif-row .wi-odds-col { width: 132px; margin-left: auto; }
+  .whatif-row .wi-odds-col { width: 100%; display: flex; flex-direction: column; gap: 4px; }
+  .whatif-row .wi-odds-col .mini-lbl { display: block; }
   .whatif-row .wi-corners { width: 100%; justify-content: space-between; }
   .whatif-row .wi-corner-cell input { width: 46px; }
   .whatif-row .wi-field-mini { flex: 1; min-width: 72px; }
