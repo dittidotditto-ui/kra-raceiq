@@ -79,7 +79,9 @@ const I18N = {
     step2_desc: "Downloads finished KRA races into local SQLite and retrains the ML model. When today's races finish, sync to immediately update next week's predictions.",
     btn_sync_7: "Sync Today & Last 7 Days",
     btn_sync_30: "Sync Last 30 Days",
-    btn_sync_90: "Sync Last 90 Days (Initial)",
+    btn_sync_90: "Sync Last 90 Days",
+    btn_sync_365: "Sync 1 Year (Incremental)",
+    th_brier: "Brier",
     autosync_label_html: "<strong>Auto-Sync after race days</strong> — Check every 30 min for newly finished races, retrain model, and refresh next week's schedule automatically.",
     step3_tag: "STEP 3",
     step3_title: "Load Real Upcoming Race Day (All Races)",
@@ -222,7 +224,9 @@ const I18N = {
     step2_desc: "종료된 KRA 경주 성적을 로컬 DB(SQLite)에 누적 저장하고 모델을 재학습합니다. 오늘 경주가 끝나면 동기화하여 다음 주 경주 예측에 즉시 반영하세요.",
     btn_sync_7: "오늘 및 최근 7일 동기화",
     btn_sync_30: "최근 30일 동기화",
-    btn_sync_90: "최근 90일 동기화 (초기 설정 추천)",
+    btn_sync_90: "최근 90일 동기화",
+    btn_sync_365: "최근 1년 누적 동기화 (중복제외)",
+    th_brier: "브라이어",
     autosync_label_html: "<strong>경주일 자동 동기화</strong> — 30분마다 새로 종료된 경주 결과를 자동 확인하여 DB 업데이트, 모델 재학습 및 다음 주 경주 예측을 최신화합니다.",
     step3_tag: "3단계",
     step3_title: "실제 예정 경주 전체 불러오기 (1R~12R)",
@@ -473,7 +477,7 @@ function renderStatus(statusData) {
     <div class="kpi-card">
       <div class="kpi-label">${t("kpi_brier")}</div>
       <div class="kpi-value">${m.win_brier_score}</div>
-      <div class="kpi-sub">${t("kpi_brier_sub")(m.win_log_loss)}</div>
+      <div class="kpi-sub">${t("kpi_brier_sub")(m.win_log_loss)}${m.market_baseline_log_loss ? ` • Mkt: ${m.market_baseline_log_loss}` : ""}</div>
     </div>
   `;
 
@@ -509,11 +513,12 @@ function renderStatus(statusData) {
                 <td><strong>${row.win_pct}%</strong></td>
                 <td>${row.place_pct}%</td>
                 <td style="color:${roiColor};font-weight:700">${roiStr}</td>
+                <td>${row.brier ?? "-"}</td>
                 <td>${row.log_loss}</td>
               </tr>`;
           })
           .join("")
-      : `<tr><td colspan="6" class="muted">-</td></tr>`;
+      : `<tr><td colspan="7" class="muted">-</td></tr>`;
   }
 
   // Automated Prediction vs Actual Result Grading Log

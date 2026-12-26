@@ -247,6 +247,14 @@ def load_real_history_df() -> pd.DataFrame:
     return df
 
 
+def get_synced_date_meets() -> set[tuple[str, int]]:
+    """Return set of (rc_date, meet) pairs already stored in DB so incremental sync skips them."""
+    init_db()
+    with closing(_get_conn()) as conn:
+        rows = conn.execute("SELECT DISTINCT rc_date, meet FROM race_results").fetchall()
+    return {(str(r["rc_date"]), int(r["meet"])) for r in rows}
+
+
 def get_history_stats() -> dict[str, Any]:
     init_db()
     with closing(_get_conn()) as conn:

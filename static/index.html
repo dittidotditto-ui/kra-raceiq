@@ -164,7 +164,8 @@
           <div class="row-gap" style="margin-bottom: 14px;">
             <button class="btn btn-primary btn-sync" data-days="7" type="button" data-i18n="btn_sync_7">Sync Today &amp; Last 7 Days</button>
             <button class="btn btn-secondary btn-sync" data-days="30" type="button" data-i18n="btn_sync_30">Sync Last 30 Days</button>
-            <button class="btn btn-secondary btn-sync" data-days="90" type="button" data-i18n="btn_sync_90">Sync Last 90 Days (Initial)</button>
+            <button class="btn btn-secondary btn-sync" data-days="90" type="button" data-i18n="btn_sync_90">Sync Last 90 Days</button>
+            <button class="btn btn-secondary btn-sync" data-days="365" type="button" data-i18n="btn_sync_365">Sync 1 Year (Incremental)</button>
             <button id="btn-morning-refresh" class="btn btn-outline" type="button" data-i18n="btn_morning_refresh">☀️ Race-Morning Refresh (Entries/Track)</button>
           </div>
 
@@ -314,6 +315,7 @@
                 <th data-i18n="th_win_hit">Top-1 Win %</th>
                 <th data-i18n="th_place_hit">Top-1 Place %</th>
                 <th data-i18n="th_roi">Flat-Bet ROI</th>
+                <th data-i18n="th_brier">Brier</th>
                 <th data-i18n="th_logloss">LogLoss</th>
               </tr>
             </thead>
@@ -350,6 +352,6 @@
     </footer>
   </div>
 
-  <script src="/static/app.js?v=16"></script>
+  <script src="/static/app.js?v=17"></script>
 </body>
 </html>

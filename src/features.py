@@ -44,21 +44,20 @@ FEATURE_COLUMNS: list[str] = [
     "chul_no",
     "gate_rel",
     "track_gate_bias_score",
-    # Horse physical & rating
+    # Horse physical & rating (race-relative z-score + rank)
     "age",
     "sex_code",
     "rating",
     "rating_rel",
+    "rating_z",
     "rating_rank",
     "wg_budam",
     "wg_budam_rel",
     "wg_hr",
     "wg_diff",
     "abs_wg_diff",
-    # Training condition / Fitness (훈련상태)
-    "training_score",
-    "training_score_rel",
     # Running style & Pace scenario (선행/선입/추입 전개)
+    # NOTE: Heuristic Fitness (/100) is kept for UI display only (excluded from ML to prevent double-counting raw features)
     "is_front_runner",
     "is_stalker",
     "is_closer",
@@ -66,9 +65,10 @@ FEATURE_COLUMNS: list[str] = [
     "pace_closer_advantage",
     "moisture_front_interaction",
     "track_pace_fit",
-    # Horse historical form & Layoff (휴양마)
+    # Horse historical form, sectionals (race-relative), & Layoff (휴양마)
     "hr_starts",
     "hr_win_rate",
+    "hr_win_rate_rel",
     "hr_top3_rate",
     "hr_1yr_win_rate",
     "hr_winless_long",
@@ -77,9 +77,9 @@ FEATURE_COLUMNS: list[str] = [
     "hr_recent3_top3_rate",
     "hr_dist_cat_top3_rate",
     "hr_cond_top3_rate",
-    "hr_avg_s1f",
-    "hr_avg_g3f",
-    "hr_avg_g1f",
+    "s1f_rel",
+    "g3f_rel",
+    "g1f_rel",
     "hr_avg_speed_mps",
     "hr_speed_rel",
     "days_since_last_race",
@@ -88,10 +88,13 @@ FEATURE_COLUMNS: list[str] = [
     "sire_win_rate",
     "sire_top3_rate",
     "sire_dist_top3_rate",
-    # Jockey & Trainer (기수/조교사)
+    # Jockey, Trainer & Jockey-Change signal (기수 교체 / 업그레이드)
     "jk_starts",
     "jk_win_rate",
+    "jk_win_rate_rel",
     "jk_top3_rate",
+    "jk_changed",
+    "jk_upgrade_delta",
     "tr_starts",
     "tr_win_rate",
     "tr_top3_rate",
@@ -110,22 +113,27 @@ FEATURE_LABELS: dict[str, str] = {
     "implied_prob": "Raw Market Probability (배당)",
     "odds_rank": "Odds Favorite Rank (배당 순위)",
     "rating_rel": "Rating vs Field (레이팅 편차)",
+    "rating_z": "Rating Z-Score in Race (레이팅 Z점수)",
     "rating": "KRA Official Rating (레이팅)",
     "rating_rank": "Rating Rank in Race",
     "hr_recent3_avg_ord": "Recent 3-Race Form (최근 3전 순위)",
     "hr_recent3_top3_rate": "Recent 3-Race Top-3 %",
     "hr_avg_ord": "Career Avg Finish",
     "hr_win_rate": "Horse Career Win % (통산 승률)",
+    "hr_win_rate_rel": "Horse Win % vs Field (승률 편차)",
     "hr_top3_rate": "Horse Career Top-3 % (통산 연승률)",
     "hr_1yr_win_rate": "Horse 1-Year Win % (최근 1년 승률)",
     "hr_winless_long": "Long Winless Streak Flag (장기 무승마)",
     "hr_dist_cat_top3_rate": "Sprint/Mid/Long Affinity (거리 적성)",
     "hr_cond_top3_rate": "Track Condition Affinity (주로 적성)",
-    "hr_avg_s1f": "Avg S1F First 200m (초반 S1F)",
-    "hr_avg_g3f": "Avg G3F Final 600m (종반 G3F)",
-    "hr_avg_g1f": "Avg G1F Final 200m (막판 G1F)",
+    "s1f_rel": "S1F vs Field Delta (초반 S1F 편차)",
+    "g3f_rel": "G3F vs Field Delta (종반 G3F 편차)",
+    "g1f_rel": "G1F vs Field Delta (막판 G1F 편차)",
     "hr_avg_speed_mps": "Avg Race Speed m/s (평균 초속)",
     "hr_speed_rel": "Speed Rating vs Field (기록 편차)",
+    "jk_win_rate_rel": "Jockey Win % vs Field (기수 승률 편차)",
+    "jk_changed": "Jockey Change Flag (기수 교체)",
+    "jk_upgrade_delta": "Jockey Upgrade Delta (기수 승률 상승폭)",
     "sire_win_rate": "Pedigree / Sire Win % (말혈통 승률)",
     "sire_top3_rate": "Pedigree / Sire Top-3 % (말혈통 연승률)",
     "sire_dist_top3_rate": "Pedigree Distance Aptitude (혈통 거리적성)",
@@ -178,6 +186,7 @@ class HistoricalStatsTracker:
         self.horse_sectionals: dict[str, list[dict[str, Any]]] = defaultdict(list)
         self.horse_sire: dict[str, str] = {}
         self.horse_last_weight: dict[str, float] = {}
+        self.horse_last_jockey: dict[str, str] = {}
         # sire_name -> list of (ord, dist_cat_ko)
         self.sire: dict[str, list[tuple[int, str]]] = defaultdict(list)
         self.jockey: dict[str, list[int]] = defaultdict(list)
@@ -361,6 +370,17 @@ class HistoricalStatsTracker:
         else:
             hr_1yr_win_rate = hr_win_rate
 
+        # Jockey change & upgrade delta (기수 교체 및 승률 상승폭)
+        prev_jk = self.horse_last_jockey.get(hr_key, "")
+        if prev_jk and jk_key and prev_jk != jk_key:
+            jk_changed = 1.0
+            prev_j_hist = self.jockey.get(prev_jk, [])
+            prev_jk_win_rate = _smoothed_rate(sum(1 for o in prev_j_hist if o == 1), len(prev_j_hist), 0.10, 10.0)
+            jk_upgrade_delta = jk_win_rate - prev_jk_win_rate
+        else:
+            jk_changed = 0.0
+            jk_upgrade_delta = 0.0
+
         # Flag horses with 6+ starts and 0 wins (or 8+ starts in last year with 0 wins)
         hr_winless_long = 1.0 if ((eff_starts >= 6 and eff_wins == 0) or (api_starts_y >= 6 and api_wins_y == 0)) else 0.0
 
@@ -378,9 +398,9 @@ class HistoricalStatsTracker:
             "hr_recent3_top3_rate": hr_recent3_top3_rate,
             "hr_dist_cat_top3_rate": hr_dist_cat_top3_rate,
             "hr_cond_top3_rate": hr_cond_top3_rate,
-            "hr_avg_s1f": float(sec_sum["avg_s1f"]) if sec_sum["avg_s1f"] is not None else 13.8,
-            "hr_avg_g3f": float(sec_sum["avg_g3f"]) if sec_sum["avg_g3f"] is not None else 37.8,
-            "hr_avg_g1f": float(sec_sum["avg_g1f"]) if sec_sum["avg_g1f"] is not None else 13.1,
+            "_raw_s1f": float(sec_sum["avg_s1f"]) if sec_sum["avg_s1f"] is not None else 13.8,
+            "_raw_g3f": float(sec_sum["avg_g3f"]) if sec_sum["avg_g3f"] is not None else 37.8,
+            "_raw_g1f": float(sec_sum["avg_g1f"]) if sec_sum["avg_g1f"] is not None else 13.1,
             "hr_avg_speed_mps": float(sec_sum["avg_speed_mps"]) if sec_sum["avg_speed_mps"] is not None else default_speed,
             "days_since_last_race": float(days_since),
             "is_layoff_horse": is_layoff,
@@ -390,6 +410,8 @@ class HistoricalStatsTracker:
             "jk_starts": float(n_j),
             "jk_win_rate": jk_win_rate,
             "jk_top3_rate": jk_top3_rate,
+            "jk_changed": jk_changed,
+            "jk_upgrade_delta": jk_upgrade_delta,
             "tr_starts": float(n_t),
             "tr_win_rate": tr_win_rate,
             "tr_top3_rate": tr_top3_rate,
@@ -449,6 +471,7 @@ class HistoricalStatsTracker:
             if wg_hr_val is not None and not pd.isna(wg_hr_val) and float(wg_hr_val) > 200:
                 self.horse_last_weight[hr_key] = float(wg_hr_val)
             if jk_key:
+                self.horse_last_jockey[hr_key] = jk_key
                 self.jockey[jk_key].append(ord_int)
             if tr_key:
                 self.trainer[tr_key].append(ord_int)
@@ -490,9 +513,16 @@ def build_race_feature_rows(
             computed_train.append(round(score, 1))
     train_scores = np.array(computed_train, dtype=float)
     mean_rating = float(np.mean(ratings))
+    std_rating = float(np.std(ratings))
+    if std_rating < 1e-6:
+        std_rating = 1.0
     mean_budam = float(np.mean(wg_budams))
-    mean_train = float(np.mean(train_scores))
     mean_speed = float(np.mean([ef["hr_avg_speed_mps"] for ef in ent_feats_list]))
+    mean_s1f = float(np.mean([ef["_raw_s1f"] for ef in ent_feats_list]))
+    mean_g3f = float(np.mean([ef["_raw_g3f"] for ef in ent_feats_list]))
+    mean_g1f = float(np.mean([ef["_raw_g1f"] for ef in ent_feats_list]))
+    mean_hr_win = float(np.mean([ef["hr_win_rate"] for ef in ent_feats_list]))
+    mean_jk_win = float(np.mean([ef["jk_win_rate"] for ef in ent_feats_list]))
 
     rating_ranks = pd.Series(ratings).rank(ascending=False, method="min").to_numpy()
 
@@ -593,6 +623,12 @@ def build_race_feature_rows(
             track_pace_fit = 0.0
 
         wg_diff = float(r.get("wg_diff") or 0.0)
+        wg_hr_val = float(r.get("wg_hr") or (315.0 if meet == 2 else 480.0))
+        hr_key = tracker._horse_key(r)
+        if wg_diff == 0.0 and hr_key in tracker.horse_last_weight and wg_hr_val not in (475.0, 310.0, 480.0, 315.0):
+            wg_diff = round(wg_hr_val - tracker.horse_last_weight[hr_key], 1)
+
+        ent_clean = {k: v for k, v in ent_feats.items() if not k.startswith("_")}
 
         feat = {
             "meet": float(meet),
@@ -614,14 +650,13 @@ def build_race_feature_rows(
             "sex_code": float(SEX_MAP.get(str(r.get("sex") or "수"), 0)),
             "rating": float(ratings[idx]),
             "rating_rel": float(ratings[idx] - mean_rating),
+            "rating_z": float((ratings[idx] - mean_rating) / std_rating),
             "rating_rank": float(rating_ranks[idx]),
             "wg_budam": float(wg_budams[idx]),
             "wg_budam_rel": float(wg_budams[idx] - mean_budam),
-            "wg_hr": float(r.get("wg_hr") or (315.0 if meet == 2 else 480.0)),
+            "wg_hr": wg_hr_val,
             "wg_diff": wg_diff,
             "abs_wg_diff": abs(wg_diff),
-            "training_score": float(train_scores[idx]),
-            "training_score_rel": float(train_scores[idx] - mean_train),
             "is_front_runner": is_front,
             "is_stalker": is_stalker,
             "is_closer": is_closer,
@@ -629,7 +664,12 @@ def build_race_feature_rows(
             "pace_closer_advantage": pace_closer_adv,
             "moisture_front_interaction": moisture_front_inter,
             "track_pace_fit": track_pace_fit,
-            **ent_feats,
+            **ent_clean,
+            "hr_win_rate_rel": float(ent_feats["hr_win_rate"] - mean_hr_win),
+            "jk_win_rate_rel": float(ent_feats["jk_win_rate"] - mean_jk_win),
+            "s1f_rel": float(ent_feats["_raw_s1f"] - mean_s1f),
+            "g3f_rel": float(ent_feats["_raw_g3f"] - mean_g3f),
+            "g1f_rel": float(ent_feats["_raw_g1f"] - mean_g1f),
             "hr_speed_rel": float(ent_feats["hr_avg_speed_mps"] - mean_speed),
             "implied_prob": float(raw_probs_arr[idx]),
             "implied_prob_norm": float(norm_probs[idx]),
@@ -637,6 +677,8 @@ def build_race_feature_rows(
         }
         rows.append(feat)
 
+    # Attach display-only fitness scores in pace_summary so UI can render Fitness (/100) without double-counting in ML
+    pace_summary["display_fitness"] = [round(float(x), 1) for x in train_scores]
     return pd.DataFrame(rows, columns=FEATURE_COLUMNS), styles, pace_summary
 
 

@@ -535,10 +535,13 @@ class KRAOpenAPIClient:
         start_date: str,
         end_date: str,
         meets: list[int] | None = None,
+        skip_pairs: set[tuple[str, int]] | None = None,
+        max_calls: int = 160,
     ) -> tuple[list[dict[str, Any]], int]:
         """
         Smartly iterate over KRA race days (Fri/Sat/Sun) between start_date and end_date
-        and fetch all finished race results.
+        and fetch finished race results, skipping already-synced (date, meet) pairs
+        to preserve data.go.kr daily quota.
         Returns (rows, api_calls_made).
         """
         if not self.service_key:
@@ -547,15 +550,24 @@ class KRAOpenAPIClient:
         d_start = datetime.strptime(start_date.replace("-", "").strip()[:8], "%Y%m%d").date()
         d_end = datetime.strptime(end_date.replace("-", "").strip()[:8], "%Y%m%d").date()
         allowed_meets = set(meets or [1, 2, 3])
+        today_str = today_kst().strftime("%Y%m%d")
+        skip = skip_pairs or set()
 
+        # Walk newest -> oldest so recent form is always prioritized within max_calls
         tasks_spec: list[tuple[str, int]] = []
-        cur = d_start
-        while cur <= d_end:
+        cur = d_end
+        while cur >= d_start:
+            d_str = cur.strftime("%Y%m%d")
             day_meets = KRA_WEEKDAY_MEETS.get(cur.weekday(), [])
             for m in day_meets:
                 if m in allowed_meets:
-                    tasks_spec.append((cur.strftime("%Y%m%d"), m))
-            cur += timedelta(days=1)
+                    if d_str != today_str and (d_str, m) in skip:
+                        continue
+                    tasks_spec.append((d_str, m))
+            cur -= timedelta(days=1)
+
+        if max_calls > 0 and len(tasks_spec) > max_calls:
+            tasks_spec = tasks_spec[:max_calls]
 
         all_rows: list[dict[str, Any]] = []
         sem = asyncio.Semaphore(2)  # polite concurrency against data.go.kr

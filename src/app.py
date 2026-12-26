@@ -32,6 +32,7 @@ from .storage import (
     get_graded_predictions,
     get_history_stats,
     get_saved_api_key,
+    get_synced_date_meets,
     init_db,
     load_config,
     load_real_history_df,
@@ -72,10 +73,12 @@ async def _run_sync_and_retrain(
     note: str = "manual_sync",
 ) -> dict[str, Any]:
     client = KRAOpenAPIClient(service_key=service_key or None)
+    already_synced = get_synced_date_meets()
     rows, api_calls = await client.fetch_results_range(
         start_date=start_date,
         end_date=end_date,
         meets=meets or [1, 2, 3],
+        skip_pairs=already_synced,
     )
     saved = upsert_race_results(rows)
     log_sync(start_date, end_date, saved["races_saved"], saved["rows_saved"], note=note)
@@ -306,6 +309,24 @@ def get_status() -> dict[str, Any]:
         "upcoming_kra_dates": get_upcoming_kra_dates(days_ahead=14),
         "graded_predictions": get_graded_predictions(limit=20),
     }
+
+
+@app.api_route("/api/cron/sync", methods=["GET", "POST"])
+async def external_cron_sync(secret: str = "", days_back: int = 7) -> dict[str, Any]:
+    """
+    External cron trigger (e.g., cron-job.org or GitHub Actions) for reliable
+    evening + race-morning sync independent of Render's ephemeral in-memory loop.
+    """
+    expected = os.getenv("CRON_SECRET", "").strip()
+    if expected and secret != expected:
+        raise HTTPException(status_code=403, detail="Invalid cron secret.")
+    key = get_saved_api_key()
+    if not key:
+        raise HTTPException(status_code=400, detail="Missing KRA_API_KEY.")
+    today = today_kst()
+    start = (today - timedelta(days=max(1, min(days_back, 365)))).strftime("%Y%m%d")
+    end = today.strftime("%Y%m%d")
+    return await _run_sync_and_retrain(key, start, end, [1, 2, 3], note="external_cron")
 
 
 @app.post("/api/kra/refresh-morning")
