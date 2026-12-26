@@ -867,6 +867,23 @@ def predict_race(bundle: ModelBundle, race_data: dict[str, Any]) -> dict[str, An
         win_probs = fund_win_probs
         top3_probs = fund_top3_probs
 
+    # When explicit 1C-4C corners are entered in What-If simulation, apply a clean bounded
+    # corner-running adjustment (4C positioning + 3C->4C closing gain) so What-If corner edits
+    # directly influence probabilities even if historical API lacked 1C-4C fields.
+    has_explicit_corners = any(
+        any(e.get(k) is not None and not pd.isna(e.get(k)) and float(e.get(k)) > 0 for k in ("ord1c", "ord2c", "ord3c", "ord4c"))
+        for e in entries
+    )
+    if has_explicit_corners and race_data.get("source") == "custom":
+        c4_pct = X_race["c4_pos_pct"].to_numpy(dtype=float)
+        c_gain = np.clip(X_race["corner_move_3c_4c"].to_numpy(dtype=float), -5.0, 5.0)
+        # Better 4C position (lower c4_pct) + positive 3C->4C closing gain boost log-odds modestly
+        corner_delta = 0.55 * (0.5 - c4_pct) + 0.08 * c_gain
+        adj_log = np.log(np.clip(win_probs, 1e-5, 1.0)) + corner_delta
+        adj_log -= np.max(adj_log)
+        adj_exp = np.exp(adj_log)
+        win_probs = adj_exp / np.sum(adj_exp)
+
     top3_probs = np.maximum(top3_probs, np.minimum(win_probs * 1.15, 0.98))
 
     # Data completeness & uncertainty-adjusted EV threshold

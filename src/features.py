@@ -80,6 +80,10 @@ FEATURE_COLUMNS: list[str] = [
     "s1f_rel",
     "g3f_rel",
     "g1f_rel",
+    "corner_move_3c_4c",
+    "early_position_avg",
+    "c4_pos_pct",
+    "stretch_stamina_gain",
     "hr_avg_speed_mps",
     "hr_speed_rel",
     "days_since_last_race",
@@ -129,6 +133,10 @@ FEATURE_LABELS: dict[str, str] = {
     "s1f_rel": "S1F vs Field Delta (초반 S1F 편차)",
     "g3f_rel": "G3F vs Field Delta (종반 G3F 편차)",
     "g1f_rel": "G1F vs Field Delta (막판 G1F 편차)",
+    "corner_move_3c_4c": "3C→4C Corner Gain (3C→4C 추입 탄력)",
+    "early_position_avg": "Early Position 1C–2C Avg (초반 선행력)",
+    "c4_pos_pct": "4C Relative Position % (4코너 위치 비율)",
+    "stretch_stamina_gain": "4C→Finish Stretch Stamina (직선주로 지구력)",
     "hr_avg_speed_mps": "Avg Race Speed m/s (평균 초속)",
     "hr_speed_rel": "Speed Rating vs Field (기록 편차)",
     "jk_win_rate_rel": "Jockey Win % vs Field (기수 승률 편차)",
@@ -259,13 +267,30 @@ class HistoricalStatsTracker:
         g1fs = [s["g1f"] for s in recent if s.get("g1f")]
         speeds = [s["speed_mps"] for s in recent if s.get("speed_mps")]
 
-        # Last race corners (1C-2C-3C-4C) — only from real corner passing orders
+        # Last race corners (1C-2C-3C-4C) & derived corner running features
         last_c = None
-        for s in reversed(recent):
+        c1_vals, c2_vals, c3_vals, c4_vals, move_3c_4c_vals, stretch_gains = [], [], [], [], [], []
+        for s in recent:
             c1, c2, c3, c4 = s.get("ord1c"), s.get("ord2c"), s.get("ord3c"), s.get("ord4c")
+            # Forward/backfill missing 1C-2C on sprints (1000m-1200m) with closest valid corner
+            c1_f = c1 or c2 or c3 or c4
+            c2_f = c2 or c1 or c3 or c4
+            c3_f = c3 or c4 or c2_f
+            c4_f = c4 or c3_f
+            if c1_f:
+                c1_vals.append(float(c1_f))
+            if c2_f:
+                c2_vals.append(float(c2_f))
+            if c3_f:
+                c3_vals.append(float(c3_f))
+            if c4_f:
+                c4_vals.append(float(c4_f))
+            if c3_f and c4_f:
+                move_3c_4c_vals.append(float(c3_f) - float(c4_f))
+            if c4_f and s.get("ord"):
+                stretch_gains.append(float(c4_f) - float(s["ord"]))
             if any(x for x in (c1, c2, c3, c4)):
                 last_c = f"{c1 or '-'}-{c2 or '-'}-{c3 or '-'}-{c4 or '-'}"
-                break
 
         # Final time at same distance if available, else most recent race time
         same_dist_times = [s["rc_time"] for s in secs if s.get("rc_time") and s.get("rc_dist") == rc_dist]
@@ -282,6 +307,12 @@ class HistoricalStatsTracker:
             "avg_g1f": round(float(np.mean(g1fs)), 1) if g1fs else None,
             "avg_speed_mps": round(float(np.mean(speeds)), 2) if speeds else None,
             "last_corners": last_c,
+            "avg_c1": float(np.mean(c1_vals)) if c1_vals else None,
+            "avg_c2": float(np.mean(c2_vals)) if c2_vals else None,
+            "avg_c3": float(np.mean(c3_vals)) if c3_vals else None,
+            "avg_c4": float(np.mean(c4_vals)) if c4_vals else None,
+            "avg_move_3c_4c": float(np.mean(move_3c_4c_vals)) if move_3c_4c_vals else 0.0,
+            "avg_stretch_gain": float(np.mean(stretch_gains)) if stretch_gains else 0.0,
             "last_final_time": round(float(last_time), 2) if last_time else None,
             "best_dist_time": round(float(best_dist_time), 2) if best_dist_time else None,
         }
@@ -416,6 +447,12 @@ class HistoricalStatsTracker:
             "_raw_s1f": float(sec_sum["avg_s1f"]) if sec_sum["avg_s1f"] is not None else 13.8,
             "_raw_g3f": float(sec_sum["avg_g3f"]) if sec_sum["avg_g3f"] is not None else 37.8,
             "_raw_g1f": float(sec_sum["avg_g1f"]) if sec_sum["avg_g1f"] is not None else 13.1,
+            "_hist_c1": sec_sum.get("avg_c1"),
+            "_hist_c2": sec_sum.get("avg_c2"),
+            "_hist_c3": sec_sum.get("avg_c3"),
+            "_hist_c4": sec_sum.get("avg_c4"),
+            "_hist_move_3c_4c": float(sec_sum.get("avg_move_3c_4c", 0.0)),
+            "stretch_stamina_gain": float(sec_sum.get("avg_stretch_gain", 0.0)),
             "hr_avg_speed_mps": float(sec_sum["avg_speed_mps"]) if sec_sum["avg_speed_mps"] is not None else default_speed,
             "days_since_last_race": float(days_since),
             "is_layoff_horse": is_layoff,
@@ -480,6 +517,7 @@ class HistoricalStatsTracker:
                     "rc_dist": rc_dist,
                     "rc_time": rc_time_f,
                     "speed_mps": speed_mps,
+                    "ord": ord_int,
                     "s1f": float(s1f_v) if s1f_v is not None and not pd.isna(s1f_v) and float(s1f_v) > 0 else None,
                     "g3f": float(g3f_v) if g3f_v is not None and not pd.isna(g3f_v) and float(g3f_v) > 0 else None,
                     "g1f": float(g1f_v) if g1f_v is not None and not pd.isna(g1f_v) and float(g1f_v) > 0 else None,
@@ -655,6 +693,31 @@ def build_race_feature_rows(
 
         ent_clean = {k: v for k, v in ent_feats.items() if not k.startswith("_")}
 
+        # Process 1C-4C corner features (explicit What-If inputs override historical averages;
+        # missing 1C/2C on sprints are forward/backfilled with closest valid corner)
+        def _opt_pos(val: Any) -> float | None:
+            if val is not None and not pd.isna(val) and float(val) > 0:
+                return float(val)
+            return None
+
+        c1_raw = _opt_pos(r.get("ord1c")) or ent_feats.get("_hist_c1")
+        c2_raw = _opt_pos(r.get("ord2c")) or ent_feats.get("_hist_c2")
+        c3_raw = _opt_pos(r.get("ord3c")) or ent_feats.get("_hist_c3")
+        c4_raw = _opt_pos(r.get("ord4c")) or ent_feats.get("_hist_c4")
+
+        c1_p = c1_raw or c2_raw or c3_raw or c4_raw
+        c2_p = c2_raw or c1_raw or c3_raw or c4_raw
+        c3_p = c3_raw or c4_raw or c2_p
+        c4_p = c4_raw or c3_p
+
+        if c3_p is not None and c4_p is not None:
+            corner_move_3c_4c = c3_p - c4_p  # Positive = gaining positions into 4C (closing power)
+        else:
+            corner_move_3c_4c = float(ent_feats.get("_hist_move_3c_4c", 0.0))
+
+        early_position_avg = ((c1_p + c2_p) / 2.0) / max(n, 1) if (c1_p and c2_p) else 0.5
+        c4_pos_pct = (c4_p / max(n, 1)) if c4_p else 0.5
+
         feat = {
             "meet": float(meet),
             "track_stretch_m": float(track["stretch_m"]),
@@ -695,6 +758,9 @@ def build_race_feature_rows(
             "s1f_rel": float(ent_feats["_raw_s1f"] - mean_s1f),
             "g3f_rel": float(ent_feats["_raw_g3f"] - mean_g3f),
             "g1f_rel": float(ent_feats["_raw_g1f"] - mean_g1f),
+            "corner_move_3c_4c": float(corner_move_3c_4c),
+            "early_position_avg": float(early_position_avg),
+            "c4_pos_pct": float(c4_pos_pct),
             "hr_speed_rel": float(ent_feats["hr_avg_speed_mps"] - mean_speed),
             "implied_prob": float(raw_probs_arr[idx]),
             "implied_prob_norm": float(norm_probs[idx]),
