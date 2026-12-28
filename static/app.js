@@ -152,6 +152,15 @@ const I18N = {
     runners_unit: "Runners",
     wi_headers: ["Gate", "Horse / Jockey", "Corner Order (1C-2C-3C-4C)", "Rating", "Wt(kg)", "Odds"],
     wi_corner_note: "✓ <strong>Corner Positions (1C · 2C · 3C · 4C) Enabled</strong> — Edit any horse's corner order to simulate pace",
+    banker_title: "🎯 Anchor / Banker 3-Way Builder (축마 잡고 3방)",
+    banker_desc: "Pick your anchor horse (축마) to auto-generate 3-way combinations for Win, Quinella, Trio, and Exact Trifecta.",
+    banker_label: "Anchor Horse (축마):",
+    dark_horse_title: "🔥 Dark Horse / Upset Watch (복병마 · 고배당 추천)",
+    dark_horse_desc: "Non-favorites (#4+) with hidden pace, jockey upgrade, weight, or EV signals likely to pay out big.",
+    exotic_exact_trifecta_title: 'Top Exact Trifecta <span class="ko-tag">삼쌍승 (1st → 2nd → 3rd Exact)</span>',
+    diag_staking_title: "Staking Strategy ROI & Distance / Field-Size Breakdown (Held-Out OOF)",
+    th_dist_cat: "Distance Category",
+    th_field_size: "Field Size",
   },
   ko: {
     lang_btn: "🌐 English",
@@ -298,6 +307,15 @@ const I18N = {
     runners_unit: "두 출전",
     wi_headers: ["게이트", "마명 / 기수", "코너 순위 (1C-2C-3C-4C)", "레이팅", "부담", "배당"],
     wi_corner_note: "✓ <strong>코너 통과 순위 반영 (1C · 2C · 3C · 4C 보정)</strong> — Corner Positions (1C–4C) Enabled",
+    banker_title: "🎯 축마 잡고 3방 조합기 (단승 · 복승 · 삼복승 · 삼쌍승)",
+    banker_desc: "축마(Key Horse)를 선택하면 하빌(Harville) 확률 기준으로 단승·복승 3방·삼복승 3방·삼쌍승 3방 조합을 즉시 생성합니다.",
+    banker_label: "축마 선택:",
+    dark_horse_title: "🔥 복병마 · 배당 터질 것 같은 말 (이유와 설명)",
+    dark_horse_desc: "모델 4순위 이하 비인기마 중 전개 이점·기수 업그레이드·감량·기대값(EV) 등 이변 신호가 포착된 고배당 후보입니다.",
+    exotic_exact_trifecta_title: '최상위 삼쌍승 <span class="ko-tag">1·2·3착 순서 적중</span>',
+    diag_staking_title: "베팅 전략별 ROI 및 거리별 · 편성 규모별 검증 성능 (OOF)",
+    th_dist_cat: "거리 구분",
+    th_field_size: "출주 두수",
   },
 };
 
@@ -521,6 +539,61 @@ function renderStatus(statusData) {
           })
           .join("")
       : `<tr><td colspan="7" class="muted">-</td></tr>`;
+  }
+
+  // Staking Strategy ROI & By-Distance / By-Field-Size Breakdown
+  const roiGrid = document.getElementById("staking-roi-grid");
+  if (roiGrid) {
+    const fmtRoi = (v) => (v !== null && v !== undefined ? `${v >= 0 ? "+" : ""}${v}%` : "N/A");
+    const colRoi = (v) => (v > 0 ? "#4ade80" : v < 0 ? "#fca5a5" : "var(--muted)");
+    roiGrid.innerHTML = `
+      <div class="summary-item">
+        <div class="kpi-label">${currentLang === "ko" ? "균등 베팅 ROI (단승 1순위)" : "Flat-Bet ROI (#1 Pick)"}</div>
+        <strong style="color:${colRoi(m.flat_bet_roi_pct)};font-size:16px">${fmtRoi(m.flat_bet_roi_pct)}</strong>
+      </div>
+      <div class="summary-item">
+        <div class="kpi-label">${currentLang === "ko" ? "쿼터 켈리 베팅 ROI" : "Quarter-Kelly Staking ROI"}</div>
+        <strong style="color:${colRoi(m.kelly_roi_pct)};font-size:16px">${fmtRoi(m.kelly_roi_pct)}</strong>
+      </div>
+      <div class="summary-item">
+        <div class="kpi-label">${currentLang === "ko" ? `가치 베팅 전용 ROI (EV ≥ 1.10, ${m.value_only_bets || 0}회)` : `Value-Only ROI (EV ≥ 1.10, ${m.value_only_bets || 0} bets)`}</div>
+        <strong style="color:${colRoi(m.value_only_roi_pct)};font-size:16px">${fmtRoi(m.value_only_roi_pct)}</strong>
+      </div>
+    `;
+  }
+  const bdBody = document.getElementById("by-dist-tbody");
+  if (bdBody) {
+    const rows = m.by_distance || [];
+    bdBody.innerHTML = rows.length
+      ? rows
+          .map(
+            (r) => `<tr>
+              <td><strong>${currentLang === "ko" ? r.category_ko : r.category_en}</strong></td>
+              <td>${r.races}</td>
+              <td><strong>${r.win_pct}%</strong></td>
+              <td>${r.place_pct}%</td>
+              <td>${r.log_loss}</td>
+            </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="5" class="muted">-</td></tr>`;
+  }
+  const bfBody = document.getElementById("by-field-tbody");
+  if (bfBody) {
+    const rows = m.by_field_size || [];
+    bfBody.innerHTML = rows.length
+      ? rows
+          .map(
+            (r) => `<tr>
+              <td><strong>${currentLang === "ko" ? r.label_ko : r.label_en}</strong></td>
+              <td>${r.races}</td>
+              <td><strong>${r.win_pct}%</strong></td>
+              <td>${r.place_pct}%</td>
+              <td>${r.log_loss}</td>
+            </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="5" class="muted">-</td></tr>`;
   }
 
   // Automated Prediction vs Actual Result Grading Log
@@ -818,6 +891,181 @@ function renderPrediction(data) {
   renderExotic("exotic-quinella", data.exotics.quinella);
   renderExotic("exotic-exacta", data.exotics.exacta);
   renderExotic("exotic-trifecta", data.exotics.trifecta);
+  if (document.getElementById("exotic-exact-trifecta") && data.exotics.exact_trifecta) {
+    renderExotic("exotic-exact-trifecta", data.exotics.exact_trifecta);
+  }
+  renderBankerSection(data.predictions);
+  renderDarkHorses(data.dark_horses || []);
+}
+
+function computeBankerTicketsClient(predictions, anchorNo) {
+  if (!predictions || !predictions.length) return null;
+  const ordered = [...predictions].sort((a, b) => b.win_prob - a.win_prob);
+  const anchor = ordered.find((r) => r.chul_no === Number(anchorNo)) || ordered[0];
+  const others = ordered.filter((r) => r.chul_no !== anchor.chul_no);
+  const pa = anchor.win_prob;
+  const da = Math.max(1.0 - pa, 1e-6);
+
+  const qList = others.slice(0, 5).map((b) => {
+    const pb = b.win_prob;
+    const db = Math.max(1.0 - pb, 1e-6);
+    const p = pa * (pb / da) + pb * (pa / db);
+    return {
+      combo: `${anchor.chul_no} - ${b.chul_no}`,
+      horses: `${anchor.hr_name} / ${b.hr_name}`,
+      prob: Math.round(p * 1000) / 10,
+      fair_odds: Math.round((1.0 / Math.max(p, 1e-4)) * 10) / 10,
+    };
+  }).sort((a, b) => b.prob - a.prob).slice(0, 3);
+
+  const trioList = [];
+  const exactTriList = [];
+  const pool = others.slice(0, 5);
+  for (let i = 0; i < pool.length; i++) {
+    const b = pool[i];
+    const pb = b.win_prob;
+    for (let j = i + 1; j < pool.length; j++) {
+      const c = pool[j];
+      const pc = c.win_prob;
+      const perms = [
+        [pa, pb, pc], [pa, pc, pb],
+        [pb, pa, pc], [pb, pc, pa],
+        [pc, pa, pb], [pc, pb, pa],
+      ];
+      let pTrio = 0;
+      for (const [x, y, z] of perms) {
+        pTrio += x * (y / Math.max(1 - x, 1e-6)) * (z / Math.max(1 - x - y, 1e-6));
+      }
+      trioList.push({
+        combo: `${anchor.chul_no} - ${b.chul_no} - ${c.chul_no}`,
+        horses: `${anchor.hr_name} / ${b.hr_name} / ${c.hr_name}`,
+        prob: Math.round(pTrio * 1000) / 10,
+        fair_odds: Math.round((1.0 / Math.max(pTrio, 1e-4)) * 10) / 10,
+      });
+      const pAbc = pa * (pb / da) * (pc / Math.max(1 - pa - pb, 1e-6));
+      const pAcb = pa * (pc / da) * (pb / Math.max(1 - pa - pc, 1e-6));
+      exactTriList.push({
+        combo: `${anchor.chul_no} → ${b.chul_no} → ${c.chul_no}`,
+        horses: `${anchor.hr_name} → ${b.hr_name} → ${c.hr_name}`,
+        prob: Math.round(pAbc * 1000) / 10,
+        fair_odds: Math.round((1.0 / Math.max(pAbc, 1e-4)) * 10) / 10,
+      });
+      exactTriList.push({
+        combo: `${anchor.chul_no} → ${c.chul_no} → ${b.chul_no}`,
+        horses: `${anchor.hr_name} → ${c.hr_name} → ${b.hr_name}`,
+        prob: Math.round(pAcb * 1000) / 10,
+        fair_odds: Math.round((1.0 / Math.max(pAcb, 1e-4)) * 10) / 10,
+      });
+    }
+  }
+  trioList.sort((a, b) => b.prob - a.prob);
+  exactTriList.sort((a, b) => b.prob - a.prob);
+
+  return {
+    anchor,
+    quinella_3: qList,
+    trio_3: trioList.slice(0, 3),
+    exact_trifecta_3: exactTriList.slice(0, 3),
+  };
+}
+
+function renderBankerSection(predictions, forcedAnchorNo = null) {
+  const sel = document.getElementById("banker-select");
+  const grid = document.getElementById("banker-grid");
+  if (!sel || !grid || !predictions || !predictions.length) return;
+
+  const anchorNo = forcedAnchorNo ?? predictions[0].chul_no;
+  sel.innerHTML = predictions
+    .map((p) => `<option value="${p.chul_no}" ${p.chul_no === Number(anchorNo) ? "selected" : ""}>#${p.chul_no} ${p.hr_name} (${p.win_pct}%)</option>`)
+    .join("");
+  sel.onchange = () => renderBankerSection(predictions, Number(sel.value));
+
+  const bt = computeBankerTicketsClient(predictions, anchorNo);
+  if (!bt) return;
+  const a = bt.anchor;
+  const renderRows = (items) =>
+    items
+      .map(
+        (it) => `
+      <div class="banker-row">
+        <div>
+          <div class="banker-combo">${it.combo}</div>
+          <div class="banker-horses">${it.horses}</div>
+        </div>
+        <div class="banker-prob">${it.prob}% <span class="muted" style="font-size:10px">(${it.fair_odds}x)</span></div>
+      </div>`
+      )
+      .join("");
+
+  const isKo = currentLang === "ko";
+  grid.innerHTML = `
+    <div class="banker-box">
+      <div class="banker-box-title">
+        <span>${isKo ? "단승 (1착 적중)" : "Win (단승)"}</span>
+        <span class="ko-tag">${isKo ? "축마 1두" : "Anchor"}</span>
+      </div>
+      <div class="banker-row">
+        <div>
+          <div class="banker-combo">#${a.chul_no} ${a.hr_name}</div>
+          <div class="banker-horses">${isKo ? `연승 ${a.top3_pct}% • ${a.jk_name}` : `Top-3 ${a.top3_pct}% • ${a.jk_name}`}</div>
+        </div>
+        <div class="banker-prob">${a.win_pct}% <span class="muted" style="font-size:10px">(${a.fair_odds}x)</span></div>
+      </div>
+    </div>
+    <div class="banker-box">
+      <div class="banker-box-title">
+        <span>${isKo ? "복승 3방 (1·2착 무순)" : "Quinella 3-Way (복승 3방)"}</span>
+        <span class="ko-tag">3 조합</span>
+      </div>
+      ${renderRows(bt.quinella_3)}
+    </div>
+    <div class="banker-box">
+      <div class="banker-box-title">
+        <span>${isKo ? "삼복승 3방 (1·2·3착 무순)" : "Trio 3-Way (삼복승 3방)"}</span>
+        <span class="ko-tag">3 조합</span>
+      </div>
+      ${renderRows(bt.trio_3)}
+    </div>
+    <div class="banker-box">
+      <div class="banker-box-title">
+        <span>${isKo ? "삼쌍승 3방 (축마 1착 고정)" : "Exact Trifecta 3-Way (삼쌍승 3방)"}</span>
+        <span class="ko-tag">1→2→3</span>
+      </div>
+      ${renderRows(bt.exact_trifecta_3)}
+    </div>
+  `;
+}
+
+function renderDarkHorses(darkHorses) {
+  const el = document.getElementById("dark-horse-list");
+  if (!el) return;
+  const isKo = currentLang === "ko";
+  if (!darkHorses || !darkHorses.length) {
+    el.innerHTML = `<div class="muted">${isKo ? "이번 경주에서는 뚜렷한 복병마 후보가 감지되지 않았습니다." : "No standout dark horse upset candidates detected in this race."}</div>`;
+    return;
+  }
+  el.innerHTML = darkHorses
+    .map((dh) => {
+      const sigs = (isKo ? dh.signals_ko : dh.signals_en) || [];
+      const oddsTxt = dh.win_odds
+        ? (isKo ? `현재 ${dh.win_odds}배 (적정 ${dh.fair_odds}배)` : `Mkt ${dh.win_odds}x (Fair ${dh.fair_odds}x)`)
+        : (isKo ? `예상 적정 배당 ${dh.fair_odds}배` : `Est. Fair Odds ${dh.fair_odds}x`);
+      return `
+        <div class="dark-horse-item">
+          <div class="dh-top">
+            <div class="dh-name">#${dh.chul_no} ${dh.hr_name}</div>
+            <span class="ev-badge ev-mid">${isKo ? `모델 ${dh.pred_rank}순위 • 연승 ${dh.top3_pct}%` : `Rank #${dh.pred_rank} • Top-3 ${dh.top3_pct}%`}</span>
+          </div>
+          <div class="dh-meta">
+            ${dh.running_style} (${dh.running_style_en}) • ${dh.jk_name} • ${isKo ? `단승 ${dh.win_pct}%` : `Win ${dh.win_pct}%`} • <strong>${oddsTxt}</strong>
+          </div>
+          <ul class="dh-reasons">
+            ${sigs.map((s) => `<li>${s}</li>`).join("")}
+          </ul>
+        </div>
+      `;
+    })
+    .join("");
 }
 
 function renderWhatIfEditor() {

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>KRA RaceIQ — Korean Horse Racing Prediction System</title>
-  <link rel="stylesheet" href="/static/styles.css?v=23" />
+  <link rel="stylesheet" href="/static/styles.css?v=24" />
 </head>
 <body>
   <div class="app-shell">
@@ -106,6 +106,29 @@
         </div>
       </div>
 
+      <!-- Banker / Anchor 3-Way Builder (축마 잡고 3방) + Dark Horse Spotlight (복병마) -->
+      <div class="strategy-grid">
+        <div class="card banker-card">
+          <div class="banker-header">
+            <div>
+              <h2 data-i18n="banker_title">🎯 Anchor / Banker 3-Way Builder (축마 잡고 3방)</h2>
+              <p class="muted" data-i18n="banker_desc">Pick your anchor horse (축마) to auto-generate 3-way combinations for Win, Quinella, Trio, and Exact Trifecta.</p>
+            </div>
+            <div class="banker-select-wrap">
+              <label for="banker-select" data-i18n="banker_label">Anchor Horse (축마):</label>
+              <select id="banker-select"></select>
+            </div>
+          </div>
+          <div id="banker-grid" class="banker-grid"></div>
+        </div>
+
+        <div class="card dark-horse-card">
+          <h2 data-i18n="dark_horse_title">🔥 Dark Horse / Upset Watch (복병마 · 고배당 추천)</h2>
+          <p class="muted" data-i18n="dark_horse_desc">Non-favorites (#4+) with hidden pace, jockey upgrade, weight, or EV signals likely to pay out big.</p>
+          <div id="dark-horse-list" class="dark-horse-list"></div>
+        </div>
+      </div>
+
       <!-- Exotic Combinations (Harville) -->
       <div class="exotics-grid">
         <div class="card">
@@ -119,6 +142,10 @@
         <div class="card">
           <h3 data-i18n-html="exotic_trifecta_title">Top Trifecta Box <span class="ko-tag">삼복승 (Top 3 Any Order)</span></h3>
           <div id="exotic-trifecta" class="exotic-list"></div>
+        </div>
+        <div class="card">
+          <h3 data-i18n-html="exotic_exact_trifecta_title">Top Exact Trifecta <span class="ko-tag">삼쌍승 (1st → 2nd → 3rd Exact)</span></h3>
+          <div id="exotic-exact-trifecta" class="exotic-list"></div>
         </div>
       </div>
     </section>
@@ -358,6 +385,40 @@
         </div>
       </div>
       <div class="card">
+        <h2 data-i18n="diag_staking_title">Staking Strategy ROI &amp; Distance / Field-Size Breakdown (Held-Out OOF)</h2>
+        <div id="staking-roi-grid" class="summary-grid" style="margin-bottom: 16px;"></div>
+        <div class="two-col" style="margin-bottom: 0;">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th data-i18n="th_dist_cat">Distance Category</th>
+                  <th data-i18n="th_races">Val Races</th>
+                  <th data-i18n="th_win_hit">Top-1 Win %</th>
+                  <th data-i18n="th_place_hit">Top-1 Place %</th>
+                  <th data-i18n="th_logloss">LogLoss</th>
+                </tr>
+              </thead>
+              <tbody id="by-dist-tbody"></tbody>
+            </table>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th data-i18n="th_field_size">Field Size</th>
+                  <th data-i18n="th_races">Val Races</th>
+                  <th data-i18n="th_win_hit">Top-1 Win %</th>
+                  <th data-i18n="th_place_hit">Top-1 Place %</th>
+                  <th data-i18n="th_logloss">LogLoss</th>
+                </tr>
+              </thead>
+              <tbody id="by-field-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      <div class="card">
         <h2 data-i18n="diag_grade_title">Automated Live Prediction vs. Actual Result Log</h2>
         <p class="muted" id="grading-summary-text"></p>
         <div class="table-wrap">
@@ -386,6 +447,6 @@
     </footer>
   </div>
 
-  <script src="/static/app.js?v=23"></script>
+  <script src="/static/app.js?v=24"></script>
 </body>
 </html>

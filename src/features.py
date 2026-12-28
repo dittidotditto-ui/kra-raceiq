@@ -50,6 +50,7 @@ FEATURE_COLUMNS: list[str] = [
     "rating",
     "rating_rel",
     "rating_z",
+    "rating_diff_to_top",
     "rating_rank",
     "wg_budam",
     "wg_budam_rel",
@@ -73,6 +74,7 @@ FEATURE_COLUMNS: list[str] = [
     "hr_1yr_win_rate",
     "hr_winless_long",
     "hr_avg_ord",
+    "hr_ema_ord",
     "hr_recent3_avg_ord",
     "hr_recent3_top3_rate",
     "hr_dist_cat_top3_rate",
@@ -92,15 +94,19 @@ FEATURE_COLUMNS: list[str] = [
     "sire_win_rate",
     "sire_top3_rate",
     "sire_dist_top3_rate",
-    # Jockey, Trainer & Jockey-Change signal (기수 교체 / 업그레이드)
+    # Jockey, Trainer & Jockey-Change signal (기수 교체 / 업그레이드 / 최근 30일 폼 / 기수×주로 / 기수×마필)
     "jk_starts",
     "jk_win_rate",
     "jk_win_rate_rel",
     "jk_top3_rate",
+    "jk_recent30_win_rate",
+    "jk_track_win_rate",
+    "hr_jk_top3_rate",
     "jk_changed",
     "jk_upgrade_delta",
     "tr_starts",
     "tr_win_rate",
+    "tr_recent30_win_rate",
     "tr_top3_rate",
     "jk_tr_top3_rate",
     # Market Odds (배당)
@@ -118,9 +124,11 @@ FEATURE_LABELS: dict[str, str] = {
     "odds_rank": "Odds Favorite Rank (배당 순위)",
     "rating_rel": "Rating vs Field (레이팅 편차)",
     "rating_z": "Rating Z-Score in Race (레이팅 Z점수)",
+    "rating_diff_to_top": "Rating Gap to Top Horse (최고 레이팅 격차)",
     "rating": "KRA Official Rating (레이팅)",
     "rating_rank": "Rating Rank in Race",
     "hr_recent3_avg_ord": "Recent 3-Race Form (최근 3전 순위)",
+    "hr_ema_ord": "Recency-Weighted EMA Form (지수이동평균 폼)",
     "hr_recent3_top3_rate": "Recent 3-Race Top-3 %",
     "hr_avg_ord": "Career Avg Finish",
     "hr_win_rate": "Horse Career Win % (통산 승률)",
@@ -140,8 +148,12 @@ FEATURE_LABELS: dict[str, str] = {
     "hr_avg_speed_mps": "Avg Race Speed m/s (평균 초속)",
     "hr_speed_rel": "Speed Rating vs Field (기록 편차)",
     "jk_win_rate_rel": "Jockey Win % vs Field (기수 승률 편차)",
+    "jk_recent30_win_rate": "Jockey 30-Day Hot Streak (기수 최근 30일 승률)",
+    "jk_track_win_rate": "Jockey × Track Win % (기수×경기장 승률)",
+    "hr_jk_top3_rate": "Horse–Jockey Pair Top-3 % (마필×기수 호흡)",
     "jk_changed": "Jockey Change Flag (기수 교체)",
     "jk_upgrade_delta": "Jockey Upgrade Delta (기수 승률 상승폭)",
+    "tr_recent30_win_rate": "Trainer 30-Day Form (조교사 최근 30일 승률)",
     "sire_win_rate": "Pedigree / Sire Win % (말혈통 승률)",
     "sire_top3_rate": "Pedigree / Sire Top-3 % (말혈통 연승률)",
     "sire_dist_top3_rate": "Pedigree Distance Aptitude (혈통 거리적성)",
@@ -197,9 +209,12 @@ class HistoricalStatsTracker:
         self.horse_last_jockey: dict[str, str] = {}
         # sire_name -> list of (ord, dist_cat_ko)
         self.sire: dict[str, list[tuple[int, str]]] = defaultdict(list)
-        self.jockey: dict[str, list[int]] = defaultdict(list)
-        self.trainer: dict[str, list[int]] = defaultdict(list)
+        # jockey_name -> list of (rc_dt, ord, meet)
+        self.jockey: dict[str, list[tuple[datetime, int, int]]] = defaultdict(list)
+        # trainer_name -> list of (rc_dt, ord)
+        self.trainer: dict[str, list[tuple[datetime, int]]] = defaultdict(list)
         self.combo: dict[tuple[str, str], list[int]] = defaultdict(list)
+        self.hr_jk: dict[tuple[str, str], list[int]] = defaultdict(list)
 
     def _horse_key(self, row: dict[str, Any]) -> str:
         name = str(row.get("hr_name") or "").strip()
@@ -337,6 +352,12 @@ class HistoricalStatsTracker:
             hr_top3_rate = _smoothed_rate(top3, n_h, 0.30, 4.0)
             hr_avg_ord = float(np.mean(ords))
 
+            # Recency-weighted EMA of finish order (alpha=0.45 weights latest races heavier)
+            ema_ord = float(ords[0])
+            for o in ords[1:]:
+                ema_ord = 0.45 * float(o) + 0.55 * ema_ord
+            hr_ema_ord = ema_ord
+
             recent3 = ords[-3:]
             hr_recent3_avg_ord = float(np.mean(recent3))
             hr_recent3_top3_rate = _smoothed_rate(
@@ -360,6 +381,7 @@ class HistoricalStatsTracker:
             hr_win_rate = 0.10
             hr_top3_rate = 0.30
             hr_avg_ord = 5.5
+            hr_ema_ord = 5.5
             hr_recent3_avg_ord = 5.5
             hr_recent3_top3_rate = 0.30
             hr_dist_cat_top3_rate = 0.30
@@ -377,16 +399,31 @@ class HistoricalStatsTracker:
             sum(1 for o in s_dist if o <= 3), len(s_dist), sire_top3_rate, 6.0
         )
 
-        # Jockey & Trainer
+        # Jockey & Trainer (overall, last-30-day form, track-specific, and horse-jockey pair)
+        meet_i = int(row.get("meet") or 1)
         j_hist = self.jockey.get(jk_key, [])
         n_j = len(j_hist)
-        jk_win_rate = _smoothed_rate(sum(1 for o in j_hist if o == 1), n_j, 0.10, 10.0)
-        jk_top3_rate = _smoothed_rate(sum(1 for o in j_hist if o <= 3), n_j, 0.30, 10.0)
+        jk_win_rate = _smoothed_rate(sum(1 for _, o, _ in j_hist if o == 1), n_j, 0.10, 10.0)
+        jk_top3_rate = _smoothed_rate(sum(1 for _, o, _ in j_hist if o <= 3), n_j, 0.30, 10.0)
+
+        j_30 = [o for dt, o, _ in j_hist if 0 <= (rc_dt - dt).days <= 30]
+        jk_recent30_win_rate = _smoothed_rate(sum(1 for o in j_30 if o == 1), len(j_30), jk_win_rate, 6.0)
+
+        j_trk = [o for _, o, m in j_hist if m == meet_i]
+        jk_track_win_rate = _smoothed_rate(sum(1 for o in j_trk if o == 1), len(j_trk), jk_win_rate, 6.0)
+
+        hj_hist = self.hr_jk.get((hr_key, jk_key), []) if (hr_key and jk_key) else []
+        hr_jk_top3_rate = _smoothed_rate(
+            sum(1 for o in hj_hist if o <= 3), len(hj_hist), (hr_top3_rate + jk_top3_rate) / 2.0, 3.0
+        )
 
         t_hist = self.trainer.get(tr_key, [])
         n_t = len(t_hist)
-        tr_win_rate = _smoothed_rate(sum(1 for o in t_hist if o == 1), n_t, 0.10, 10.0)
-        tr_top3_rate = _smoothed_rate(sum(1 for o in t_hist if o <= 3), n_t, 0.30, 10.0)
+        tr_win_rate = _smoothed_rate(sum(1 for _, o in t_hist if o == 1), n_t, 0.10, 10.0)
+        tr_top3_rate = _smoothed_rate(sum(1 for _, o in t_hist if o <= 3), n_t, 0.30, 10.0)
+
+        t_30 = [o for dt, o in t_hist if 0 <= (rc_dt - dt).days <= 30]
+        tr_recent30_win_rate = _smoothed_rate(sum(1 for o in t_30 if o == 1), len(t_30), tr_win_rate, 6.0)
 
         c_hist = self.combo.get((jk_key, tr_key), [])
         jk_tr_top3_rate = _smoothed_rate(
@@ -421,7 +458,7 @@ class HistoricalStatsTracker:
         if prev_jk and jk_key and prev_jk != jk_key:
             jk_changed = 1.0
             prev_j_hist = self.jockey.get(prev_jk, [])
-            prev_jk_win_rate = _smoothed_rate(sum(1 for o in prev_j_hist if o == 1), len(prev_j_hist), 0.10, 10.0)
+            prev_jk_win_rate = _smoothed_rate(sum(1 for _, o, _ in prev_j_hist if o == 1), len(prev_j_hist), 0.10, 10.0)
             jk_upgrade_delta = jk_win_rate - prev_jk_win_rate
         else:
             jk_changed = 0.0
@@ -440,6 +477,7 @@ class HistoricalStatsTracker:
             "hr_1yr_win_rate": hr_1yr_win_rate,
             "hr_winless_long": hr_winless_long,
             "hr_avg_ord": hr_avg_ord,
+            "hr_ema_ord": hr_ema_ord,
             "hr_recent3_avg_ord": hr_recent3_avg_ord,
             "hr_recent3_top3_rate": hr_recent3_top3_rate,
             "hr_dist_cat_top3_rate": hr_dist_cat_top3_rate,
@@ -462,10 +500,14 @@ class HistoricalStatsTracker:
             "jk_starts": float(n_j),
             "jk_win_rate": jk_win_rate,
             "jk_top3_rate": jk_top3_rate,
+            "jk_recent30_win_rate": jk_recent30_win_rate,
+            "jk_track_win_rate": jk_track_win_rate,
+            "hr_jk_top3_rate": hr_jk_top3_rate,
             "jk_changed": jk_changed,
             "jk_upgrade_delta": jk_upgrade_delta,
             "tr_starts": float(n_t),
             "tr_win_rate": tr_win_rate,
+            "tr_recent30_win_rate": tr_recent30_win_rate,
             "tr_top3_rate": tr_top3_rate,
             "jk_tr_top3_rate": jk_tr_top3_rate,
         }
@@ -533,11 +575,14 @@ class HistoricalStatsTracker:
             wg_hr_val = row.get("wg_hr")
             if wg_hr_val is not None and not pd.isna(wg_hr_val) and float(wg_hr_val) > 200:
                 self.horse_last_weight[hr_key] = float(wg_hr_val)
+            meet_i = int(row.get("meet") or 1)
             if jk_key:
                 self.horse_last_jockey[hr_key] = jk_key
-                self.jockey[jk_key].append(ord_int)
+                self.jockey[jk_key].append((rc_dt, ord_int, meet_i))
+                if hr_key:
+                    self.hr_jk[(hr_key, jk_key)].append(ord_int)
             if tr_key:
-                self.trainer[tr_key].append(ord_int)
+                self.trainer[tr_key].append((rc_dt, ord_int))
             if jk_key and tr_key:
                 self.combo[(jk_key, tr_key)].append(ord_int)
 
@@ -576,6 +621,7 @@ def build_race_feature_rows(
             computed_train.append(round(score, 1))
     train_scores = np.array(computed_train, dtype=float)
     mean_rating = float(np.mean(ratings))
+    max_rating = float(np.max(ratings))
     std_rating = float(np.std(ratings))
     if std_rating < 1e-6:
         std_rating = 1.0
@@ -739,6 +785,7 @@ def build_race_feature_rows(
             "rating": float(ratings[idx]),
             "rating_rel": float(ratings[idx] - mean_rating),
             "rating_z": float((ratings[idx] - mean_rating) / std_rating),
+            "rating_diff_to_top": float(ratings[idx] - max_rating),
             "rating_rank": float(rating_ranks[idx]),
             "wg_budam": float(wg_budams[idx]),
             "wg_budam_rel": float(wg_budams[idx] - mean_budam),
@@ -797,6 +844,8 @@ def build_training_dataset(
                     "race_id": race_id,
                     "rc_date": r["rc_date"],
                     "meet": r["meet"],
+                    "rc_dist": int(r.get("rc_dist") or 1200),
+                    "n_runners": len(race_entries),
                     "ord": int(r["ord"]),
                     "is_win": 1 if int(r["ord"]) == 1 else 0,
                     "is_top3": 1 if int(r["ord"]) <= 3 else 0,

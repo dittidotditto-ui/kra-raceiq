@@ -555,3 +555,104 @@ tbody tr.top-pick-row { background: rgba(34, 197, 94, 0.07); }
   color: var(--muted);
   font-size: 12px;
 }
+
+/* Banker 3-Way Builder & Dark Horse Watch */
+.strategy-grid {
+  display: grid;
+  grid-template-columns: 1.45fr 1fr;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+.strategy-grid .card { margin-bottom: 0; }
+.banker-card { border-color: rgba(59, 130, 246, 0.35); }
+.banker-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.banker-select-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.banker-select-wrap label {
+  font-size: 12px;
+  font-weight: 700;
+  color: #93c5fd;
+  white-space: nowrap;
+}
+.banker-select-wrap select { min-width: 170px; font-weight: 700; }
+.banker-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+.banker-box {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.banker-box-title {
+  font-size: 12px;
+  font-weight: 800;
+  color: #fbbf24;
+  margin-bottom: 8px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.banker-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 0;
+  border-bottom: 1px solid rgba(255,255,255,0.06);
+  font-size: 12px;
+}
+.banker-row:last-child { border-bottom: none; }
+.banker-combo { font-weight: 800; color: #f8fafc; font-size: 13px; }
+.banker-horses { font-size: 11px; color: var(--muted); }
+.banker-prob { text-align: right; white-space: nowrap; font-weight: 700; color: #4ade80; }
+
+.dark-horse-card {
+  border-color: rgba(245, 158, 11, 0.4);
+  background: linear-gradient(180deg, rgba(245, 158, 11, 0.06), var(--surface) 45%);
+}
+.dark-horse-list { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.dark-horse-item {
+  background: var(--surface-2);
+  border: 1px solid rgba(245, 158, 11, 0.3);
+  border-radius: 10px;
+  padding: 12px;
+}
+.dh-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.dh-name { font-size: 15px; font-weight: 800; color: #fbbf24; }
+.dh-meta { font-size: 12px; color: #cbd5e1; margin-bottom: 8px; }
+.dh-reasons {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #e2e8f0;
+}
+.dh-reasons li { margin-bottom: 3px; }
+
+@media (max-width: 960px) {
+  .strategy-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 600px) {
+  .banker-grid { grid-template-columns: 1fr; }
+  .banker-select-wrap { width: 100%; }
+  .banker-select-wrap select { flex: 1; }
+}

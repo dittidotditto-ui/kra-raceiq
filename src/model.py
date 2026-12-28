@@ -232,6 +232,165 @@ class LogisticTop3Model:
         return _sigmoid(X @ self.weights_ + self.bias_)
 
 
+class RaceMLPModel:
+    """
+    Pure-NumPy 1-hidden-layer non-linear neural ranker trained on race-level
+    softmax cross-entropy with Adam + L2 regularization.
+    Captures non-linear interactions (pace × moisture × gate × recent form)
+    to ensemble with the linear Benter RaceSoftmaxModel.
+    """
+
+    def __init__(
+        self,
+        hidden_dim: int = 20,
+        l2: float = 0.06,
+        lr: float = 0.025,
+        epochs: int = 180,
+        feature_cols: list[str] | None = None,
+        seed: int = 42,
+    ) -> None:
+        self.hidden_dim = hidden_dim
+        self.l2 = l2
+        self.lr = lr
+        self.epochs = epochs
+        self.feature_cols = feature_cols or FEATURE_COLUMNS
+        self.seed = seed
+        self.mean_: np.ndarray | None = None
+        self.std_: np.ndarray | None = None
+        self.W1_: np.ndarray | None = None
+        self.b1_: np.ndarray | None = None
+        self.W2_: np.ndarray | None = None
+        self.temperature_: float = 1.0
+
+    def _standardize(self, X: np.ndarray, fit: bool = False) -> np.ndarray:
+        if fit:
+            self.mean_ = np.nanmean(X, axis=0)
+            self.std_ = np.nanstd(X, axis=0)
+            self.std_ = np.where(self.std_ < 1e-6, 1.0, self.std_)
+        X_filled = np.where(np.isnan(X), self.mean_, X)
+        return np.clip((X_filled - self.mean_) / self.std_, -6.0, 6.0)
+
+    def _forward_scores(self, X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        h = np.tanh(X @ self.W1_ + self.b1_)
+        scores = h @ self.W2_
+        return h, scores
+
+    def fit(self, X_df: pd.DataFrame, race_ids: pd.Series, y_win: pd.Series) -> "RaceMLPModel":
+        X_raw = X_df[self.feature_cols].to_numpy(dtype=float)
+        X = self._standardize(X_raw, fit=True)
+        y = y_win.to_numpy(dtype=float)
+
+        race_groups: list[np.ndarray] = [
+            grp.index.to_numpy()
+            for _, grp in pd.Series(race_ids).reset_index(drop=True).groupby(
+                race_ids.reset_index(drop=True), sort=False
+            )
+        ]
+        n_features = X.shape[1]
+        n_races = max(len(race_groups), 1)
+        rng = np.random.default_rng(self.seed)
+
+        self.W1_ = rng.normal(0.0, np.sqrt(1.0 / max(n_features, 1)), size=(n_features, self.hidden_dim))
+        self.b1_ = np.zeros(self.hidden_dim, dtype=float)
+        self.W2_ = rng.normal(0.0, np.sqrt(1.0 / max(self.hidden_dim, 1)), size=(self.hidden_dim,))
+
+        params = [self.W1_, self.b1_, self.W2_]
+        m_list = [np.zeros_like(p) for p in params]
+        v_list = [np.zeros_like(p) for p in params]
+        b1, b2, eps = 0.9, 0.999, 1e-8
+
+        for t in range(1, self.epochs + 1):
+            h, scores = self._forward_scores(X)
+            d_scores = np.zeros(len(X), dtype=float)
+            for idxs in race_groups:
+                s = scores[idxs] - np.max(scores[idxs])
+                exp_s = np.exp(s)
+                probs = exp_s / np.sum(exp_s)
+                d_scores[idxs] = probs - y[idxs]
+
+            g_W2 = (h.T @ d_scores) / n_races + self.l2 * self.W2_
+            d_h = np.outer(d_scores, self.W2_) * (1.0 - h * h)
+            g_W1 = (X.T @ d_h) / n_races + self.l2 * self.W1_
+            g_b1 = np.sum(d_h, axis=0) / n_races
+
+            grads = [g_W1, g_b1, g_W2]
+            for i, (p, g) in enumerate(zip(params, grads)):
+                m_list[i] = b1 * m_list[i] + (1.0 - b1) * g
+                v_list[i] = b2 * v_list[i] + (1.0 - b2) * (g * g)
+                m_hat = m_list[i] / (1.0 - b1**t)
+                v_hat = v_list[i] / (1.0 - b2**t)
+                p -= self.lr * m_hat / (np.sqrt(v_hat) + eps)
+
+        return self
+
+    def calibrate_temperature(self, X_val: pd.DataFrame, race_ids_val: pd.Series, y_win_val: np.ndarray) -> float:
+        X_raw = X_val[self.feature_cols].to_numpy(dtype=float)
+        X = self._standardize(X_raw, fit=False)
+        _, raw_scores = self._forward_scores(X)
+        groups = [
+            grp.index.to_numpy()
+            for _, grp in pd.Series(race_ids_val).reset_index(drop=True).groupby(
+                race_ids_val.reset_index(drop=True), sort=False
+            )
+        ]
+        best_t = 1.0
+        best_loss = float("inf")
+        for t in (0.7, 0.85, 1.0, 1.25, 1.5, 1.8, 2.2, 2.8, 3.5, 4.5):
+            probs = np.zeros(len(X), dtype=float)
+            for idxs in groups:
+                s = raw_scores[idxs] / t
+                s = s - np.max(s)
+                exp_s = np.exp(s)
+                probs[idxs] = exp_s / np.sum(exp_s)
+            loss = _binary_log_loss(y_win_val, probs)
+            if loss < best_loss:
+                best_loss = loss
+                best_t = t
+        self.temperature_ = best_t
+        return best_t
+
+    def predict_race_probs(self, X_df: pd.DataFrame) -> np.ndarray:
+        X_raw = X_df[self.feature_cols].to_numpy(dtype=float)
+        X = self._standardize(X_raw, fit=False)
+        t = getattr(self, "temperature_", 1.0) or 1.0
+        _, scores = self._forward_scores(X)
+        scores = (scores / t) - np.max(scores / t)
+        exp_s = np.exp(scores)
+        return exp_s / np.sum(exp_s)
+
+    def predict_grouped_probs(self, X_df: pd.DataFrame, race_ids: pd.Series) -> np.ndarray:
+        X_raw = X_df[self.feature_cols].to_numpy(dtype=float)
+        X = self._standardize(X_raw, fit=False)
+        t = getattr(self, "temperature_", 1.0) or 1.0
+        _, scores = self._forward_scores(X)
+        scores = scores / t
+        probs = np.zeros(len(X), dtype=float)
+        for _, grp in pd.Series(race_ids).reset_index(drop=True).groupby(race_ids.reset_index(drop=True), sort=False):
+            idxs = grp.index.to_numpy()
+            s = scores[idxs] - np.max(scores[idxs])
+            exp_s = np.exp(s)
+            probs[idxs] = exp_s / np.sum(exp_s)
+        return probs
+
+
+def _blend_race_probs(p_linear: np.ndarray, p_mlp: np.ndarray, w_mlp: float = 0.35) -> np.ndarray:
+    """Log-linear ensemble of Benter Softmax + Non-Linear MLP within a single race."""
+    log_p = (1.0 - w_mlp) * np.log(np.clip(p_linear, 1e-6, 1.0)) + w_mlp * np.log(np.clip(p_mlp, 1e-6, 1.0))
+    log_p -= np.max(log_p)
+    exp_p = np.exp(log_p)
+    return exp_p / np.sum(exp_p)
+
+
+def _blend_grouped_probs(
+    p_linear: np.ndarray, p_mlp: np.ndarray, race_ids: pd.Series, w_mlp: float = 0.35
+) -> np.ndarray:
+    probs = np.zeros(len(p_linear), dtype=float)
+    for _, grp in pd.Series(race_ids).reset_index(drop=True).groupby(race_ids.reset_index(drop=True), sort=False):
+        idxs = grp.index.to_numpy()
+        probs[idxs] = _blend_race_probs(p_linear[idxs], p_mlp[idxs], w_mlp=w_mlp)
+    return probs
+
+
 @dataclass
 class ModelBundle:
     win_model: RaceSoftmaxModel
@@ -242,6 +401,9 @@ class ModelBundle:
     metrics: dict[str, Any]
     feature_importances: list[dict[str, Any]]
     training_summary: dict[str, Any]
+    # Non-linear MLP ensemble members
+    mlp_win_model: RaceMLPModel | None = None
+    fundamental_mlp_win_model: RaceMLPModel | None = None
     # Per-track separately trained & calibrated models: meet (1=Seoul, 2=Jeju, 3=Busan) -> dict of models
     track_models: dict[int, dict[str, Any]] | None = None
     # Legacy references kept for backward compatibility
@@ -360,6 +522,7 @@ def _harville_exotics(
     ]
 
     trifecta_map: dict[tuple[int, int, int], float] = {}
+    exact_trifectas: list[dict[str, Any]] = []
     top5 = top_pool[:5]
     for i, a in enumerate(top5):
         pa = a["win_prob"]
@@ -376,7 +539,16 @@ def _harville_exotics(
                 p_abc = pa * (pb / da) * (pc / dab)
                 tri = tuple(sorted((a["chul_no"], b["chul_no"], c["chul_no"])))
                 trifecta_map[tri] = trifecta_map.get(tri, 0.0) + p_abc
+                exact_trifectas.append(
+                    {
+                        "combo": f"{a['chul_no']} → {b['chul_no']} → {c['chul_no']}",
+                        "horses": f"{a['hr_name']} → {b['hr_name']} → {c['hr_name']}",
+                        "prob": round(p_abc * 100, 1),
+                        "fair_odds": round(1.0 / max(p_abc, 1e-4), 1),
+                    }
+                )
 
+    exact_trifectas.sort(key=lambda x: x["prob"], reverse=True)
     trifectas = []
     for (a, b, c), p in sorted(trifecta_map.items(), key=lambda kv: kv[1], reverse=True)[:5]:
         reason_en, reason_ko = _trifecta_reasons([by_no[a], by_no[b], by_no[c]], track_en, track_ko)
@@ -395,7 +567,227 @@ def _harville_exotics(
         "quinella": quinellas[:5],
         "exacta": exactas[:5],
         "trifecta": trifectas,
+        "exact_trifecta": exact_trifectas[:5],
     }
+
+
+def _build_banker_tickets(runners: list[dict[str, Any]], anchor_no: int | None = None) -> dict[str, Any]:
+    """
+    Build '축마 잡고 3방' (Anchor/Banker 3-Way Tickets):
+    - 단승 (Win): Anchor horse
+    - 복승 3방 (Quinella 3-Way): Anchor + top 3 partners
+    - 삼복승 3방 (Trio 3-Way, any order): Anchor + top 3 partner pairs
+    - 삼쌍승 3방 (Exact Trifecta 3-Way, 1st->2nd->3rd): Anchor 1st -> top 3 ordered pairs
+    """
+    if not runners:
+        return {}
+    ordered = sorted(runners, key=lambda r: r["win_prob"], reverse=True)
+    anchor = next((r for r in ordered if r["chul_no"] == anchor_no), ordered[0])
+    others = [r for r in ordered if r["chul_no"] != anchor["chul_no"]]
+
+    pa = anchor["win_prob"]
+    da = max(1.0 - pa, 1e-6)
+
+    # 복승 3방 (Quinella)
+    q_list = []
+    for b in others[:5]:
+        pb = b["win_prob"]
+        db = max(1.0 - pb, 1e-6)
+        p_q = pa * (pb / da) + pb * (pa / db)
+        q_list.append(
+            {
+                "combo": f"{anchor['chul_no']} - {b['chul_no']}",
+                "horses": f"{anchor['hr_name']} / {b['hr_name']}",
+                "prob": round(p_q * 100, 1),
+                "fair_odds": round(1.0 / max(p_q, 1e-4), 1),
+            }
+        )
+    q_list.sort(key=lambda x: x["prob"], reverse=True)
+
+    # 삼복승 3방 (Trio, any order) & 삼쌍승 3방 (Exact Trifecta, Anchor 1st)
+    trio_list = []
+    exact_tri_list = []
+    pool = others[:5]
+    for i in range(len(pool)):
+        b = pool[i]
+        pb = b["win_prob"]
+        db = max(1.0 - pb, 1e-6)
+        for j in range(i + 1, len(pool)):
+            c = pool[j]
+            pc = c["win_prob"]
+            dc = max(1.0 - pc, 1e-6)
+            # 6 permutations for Trio (삼복승)
+            perms = [
+                (pa, pb, pc), (pa, pc, pb),
+                (pb, pa, pc), (pb, pc, pa),
+                (pc, pa, pb), (pc, pb, pa),
+            ]
+            p_trio = 0.0
+            for x, y, z in perms:
+                p_trio += x * (y / max(1.0 - x, 1e-6)) * (z / max(1.0 - x - y, 1e-6))
+            trio_list.append(
+                {
+                    "combo": f"{anchor['chul_no']} - {b['chul_no']} - {c['chul_no']}",
+                    "horses": f"{anchor['hr_name']} / {b['hr_name']} / {c['hr_name']}",
+                    "prob": round(p_trio * 100, 1),
+                    "fair_odds": round(1.0 / max(p_trio, 1e-4), 1),
+                }
+            )
+            # Anchor 1st exact orders (A -> B -> C and A -> C -> B)
+            p_abc = pa * (pb / da) * (pc / max(1.0 - pa - pb, 1e-6))
+            p_acb = pa * (pc / da) * (pb / max(1.0 - pa - pc, 1e-6))
+            exact_tri_list.append(
+                {
+                    "combo": f"{anchor['chul_no']} → {b['chul_no']} → {c['chul_no']}",
+                    "horses": f"{anchor['hr_name']} → {b['hr_name']} → {c['hr_name']}",
+                    "prob": round(p_abc * 100, 1),
+                    "fair_odds": round(1.0 / max(p_abc, 1e-4), 1),
+                }
+            )
+            exact_tri_list.append(
+                {
+                    "combo": f"{anchor['chul_no']} → {c['chul_no']} → {b['chul_no']}",
+                    "horses": f"{anchor['hr_name']} → {c['hr_name']} → {b['hr_name']}",
+                    "prob": round(p_acb * 100, 1),
+                    "fair_odds": round(1.0 / max(p_acb, 1e-4), 1),
+                }
+            )
+
+    trio_list.sort(key=lambda x: x["prob"], reverse=True)
+    exact_tri_list.sort(key=lambda x: x["prob"], reverse=True)
+
+    return {
+        "anchor": {
+            "chul_no": anchor["chul_no"],
+            "hr_name": anchor["hr_name"],
+            "win_pct": anchor["win_pct"],
+            "top3_pct": anchor["top3_pct"],
+            "fair_odds": anchor["fair_odds"],
+            "win_odds": anchor["win_odds"],
+        },
+        "win": [
+            {
+                "combo": f"#{anchor['chul_no']} {anchor['hr_name']}",
+                "prob": anchor["win_pct"],
+                "fair_odds": anchor["fair_odds"],
+            }
+        ],
+        "quinella_3": q_list[:3],
+        "trio_3": trio_list[:3],
+        "exact_trifecta_3": exact_tri_list[:3],
+    }
+
+
+def _detect_dark_horses(
+    predictions: list[dict[str, Any]],
+    feat_by_no: dict[int, pd.Series],
+    track_en: str,
+    track_ko: str,
+) -> list[dict[str, Any]]:
+    """
+    Identify high-upside Dark Horses / Longshots (복병마 — ranked #4+ with hidden upset signals)
+    and generate clear EN & KO reasons explaining why they could pay out big.
+    """
+    candidates: list[dict[str, Any]] = []
+    for p in predictions:
+        rank = p.get("pred_rank", 99)
+        if rank < 4 or rank > 9:
+            continue
+        if p["win_prob"] < 0.025:
+            continue
+        f = feat_by_no.get(p["chul_no"])
+        if f is None:
+            continue
+
+        score = 0.0
+        sig_en: list[str] = []
+        sig_ko: list[str] = []
+
+        if p["top3_pct"] >= 26.0:
+            score += 2.2 + (p["top3_pct"] - 26.0) * 0.08
+            sig_en.append(f"Hidden board threat ({p['top3_pct']}% Top-3 chance despite #{rank} rank)")
+            sig_ko.append(f"모델 {rank}순위 대비 높은 입상 확률 (연승 {p['top3_pct']}%)")
+
+        if float(f.get("pace_front_advantage", 0)) > 0:
+            score += 2.5
+            sig_en.append("Lone front-runner pace edge — can steal the race wire-to-wire")
+            sig_ko.append("단독 선행 전개 이점 — 초반 주도권 장악 시 이변 가능")
+        elif float(f.get("pace_closer_advantage", 0)) > 0:
+            score += 2.3
+            sig_en.append("Hot pace setup favors late closing kick down the stretch")
+            sig_ko.append("하이페이스 전개로 직선 주로 막판 추입 탄력 극대화 기대")
+
+        if float(f.get("jk_upgrade_delta", 0)) >= 0.03:
+            delta_pct = round(float(f["jk_upgrade_delta"]) * 100, 1)
+            score += 2.2
+            sig_en.append(f"Key jockey upgrade to {p['jk_name']} (+{delta_pct}% win rate jump)")
+            sig_ko.append(f"기수 업그레이드 ({p['jk_name']} 기승, 승률 +{delta_pct}%p 상승)")
+        elif float(f.get("jk_recent30_win_rate", 0)) >= 0.14:
+            r30 = round(float(f["jk_recent30_win_rate"]) * 100, 1)
+            score += 1.6
+            sig_en.append(f"Hot-streak jockey {p['jk_name']} ({r30}% win rate last 30d)")
+            sig_ko.append(f"최근 30일 컨디션 최상 기수 {p['jk_name']} (승률 {r30}%)")
+
+        if float(f.get("wg_budam_rel", 0)) <= -1.5:
+            diff_kg = abs(round(float(f["wg_budam_rel"]), 1))
+            score += 1.8
+            sig_en.append(f"Light weight advantage ({p['wg_budam']}kg, -{diff_kg}kg vs field avg)")
+            sig_ko.append(f"감량 이점 ({p['wg_budam']}kg, 출주마 평균 대비 -{diff_kg}kg 가벼움)")
+
+        if float(f.get("moisture_front_interaction", 0)) > 0:
+            score += 1.7
+            sig_en.append(f"Wet-track front speed fit ({int(f['moisture_pct'])}% moisture)")
+            sig_ko.append(f"포화/다습 주로({int(f['moisture_pct'])}%)에 강한 선행 스피드")
+        elif float(f.get("track_pace_fit", 0)) > 0:
+            score += 1.2
+            sig_en.append(f"Running style ({p['running_style_en']}) suits {track_en} layout")
+            sig_ko.append(f"{track_ko} 주로 특성에 잘 맞는 {p['running_style']} 각질")
+
+        if float(f.get("corner_move_3c_4c", 0)) >= 1.5:
+            score += 1.6
+            sig_en.append(f"Strong 3C→4C corner acceleration (+{float(f['corner_move_3c_4c']):.1f} spots)")
+            sig_ko.append(f"3C→4C 코너 추입 탄력 우수 (+{float(f['corner_move_3c_4c']):.1f}마신/순위 상승)")
+
+        if float(f.get("hr_dist_cat_top3_rate", 0)) >= 0.40 and int(p.get("hr_starts", 0)) >= 2:
+            score += 1.5
+            sig_en.append("Proven distance-category aptitude")
+            sig_ko.append("해당 거리대 입상 적성 검증")
+
+        if p.get("ev") is not None and p["ev"] >= 1.05:
+            score += 2.5 + (p["ev"] - 1.05) * 3.0
+            sig_en.append(f"Positive market overlay (EV {p['ev']:.2f} at {p['win_odds']}x odds)")
+            sig_ko.append(f"배당 메리트 포착 (기대값 EV {p['ev']:.2f}, 현재 배당 {p['win_odds']}배)")
+
+        if not sig_en:
+            sig_en.append(f"Undervalued mid-pack runner with {p['top3_pct']}% Top-3 upset upside")
+            sig_ko.append(f"중하위 인기 대비 연승 확률 {p['top3_pct']}%로 복승·삼복승 고배당 축 가능")
+
+        # Bonus for higher fair odds (bigger payout potential)
+        score += min(p["fair_odds"] / 15.0, 2.0)
+
+        candidates.append(
+            {
+                "chul_no": p["chul_no"],
+                "hr_name": p["hr_name"],
+                "jk_name": p["jk_name"],
+                "running_style": p["running_style"],
+                "running_style_en": p["running_style_en"],
+                "pred_rank": rank,
+                "win_pct": p["win_pct"],
+                "top3_pct": p["top3_pct"],
+                "fair_odds": p["fair_odds"],
+                "win_odds": p["win_odds"],
+                "ev": p["ev"],
+                "upset_score": round(score, 1),
+                "signals_en": sig_en[:3],
+                "signals_ko": sig_ko[:3],
+                "reason_en": " • ".join(sig_en[:3]),
+                "reason_ko": " • ".join(sig_ko[:3]),
+            }
+        )
+
+    candidates.sort(key=lambda x: x["upset_score"], reverse=True)
+    return candidates[:2]
 
 
 def _explain_runner(feat_row: pd.Series, style: str) -> list[str]:
@@ -515,13 +907,21 @@ def train_model(
 
     win_model_eval = RaceSoftmaxModel().fit(X_train, meta_train["race_id"], meta_train["is_win"])
     cal_t_full = win_model_eval.calibrate_temperature(X_val, meta_val["race_id"], meta_val["is_win"].to_numpy(dtype=float))
+    mlp_eval = RaceMLPModel().fit(X_train, meta_train["race_id"], meta_train["is_win"])
+    cal_t_mlp = mlp_eval.calibrate_temperature(X_val, meta_val["race_id"], meta_val["is_win"].to_numpy(dtype=float))
     fund_eval = RaceSoftmaxModel(feature_cols=FUNDAMENTAL_FEATURE_COLUMNS).fit(
         X_train, meta_train["race_id"], meta_train["is_win"]
     )
     cal_t_fund = fund_eval.calibrate_temperature(X_val, meta_val["race_id"], meta_val["is_win"].to_numpy(dtype=float))
+    fund_mlp_eval = RaceMLPModel(feature_cols=FUNDAMENTAL_FEATURE_COLUMNS).fit(
+        X_train, meta_train["race_id"], meta_train["is_win"]
+    )
+    cal_t_fund_mlp = fund_mlp_eval.calibrate_temperature(X_val, meta_val["race_id"], meta_val["is_win"].to_numpy(dtype=float))
     top3_model_eval = LogisticTop3Model().fit(X_train, meta_train["is_top3"])
 
-    val_win_probs = win_model_eval.predict_grouped_probs(X_val, meta_val["race_id"])
+    val_lin_probs = win_model_eval.predict_grouped_probs(X_val, meta_val["race_id"])
+    val_mlp_probs = mlp_eval.predict_grouped_probs(X_val, meta_val["race_id"])
+    val_win_probs = _blend_grouped_probs(val_lin_probs, val_mlp_probs, meta_val["race_id"], w_mlp=0.35)
     val_top3_probs = top3_model_eval.predict_probs(X_val)
 
     meta_val["pred_win"] = val_win_probs
@@ -533,15 +933,25 @@ def train_model(
     n_val_races = 0
     total_staked = 0.0
     total_returned = 0.0
+    kelly_staked = 0.0
+    kelly_returned = 0.0
+    val_only_staked = 0.0
+    val_only_returned = 0.0
     winning_odds_list: list[float] = []
 
     by_track_acc: dict[int, dict[str, Any]] = {}
+    by_dist_acc: dict[str, dict[str, Any]] = {}
+    by_field_acc: dict[str, dict[str, Any]] = {}
     by_month_acc: dict[str, dict[str, Any]] = {}
 
     for _, grp in meta_val.groupby("race_id", sort=False):
         pick_idx = grp["pred_win"].idxmax()
         actual_ord = int(meta_val.loc[pick_idx, "ord"])
         meet_i = int(grp["meet"].iloc[0])
+        rc_dist_i = int(grp["rc_dist"].iloc[0]) if "rc_dist" in grp.columns else 1200
+        dist_ko, _ = get_distance_category(rc_dist_i)
+        n_run_i = int(grp["n_runners"].iloc[0]) if "n_runners" in grp.columns else len(grp)
+        field_bucket = "small" if n_run_i <= 9 else "large"
         ym = str(grp["rc_date"].iloc[0])[:6]
         pick_odds = meta_val.loc[pick_idx, "win_odds"]
         has_odds = pick_odds is not None and not pd.isna(pick_odds) and float(pick_odds) > 1.0
@@ -559,6 +969,26 @@ def train_model(
             total_staked += 1.0
             if is_hit:
                 total_returned += odds_f
+
+        # Evaluate Value-Only (EV >= 1.10) and Quarter-Kelly across all runners in race
+        for r_idx, r_row in grp.iterrows():
+            ro = r_row["win_odds"]
+            if ro is not None and not pd.isna(ro) and float(ro) > 1.0:
+                ro_f = float(ro)
+                wp_r = float(r_row["pred_win"])
+                ev_r = wp_r * ro_f
+                won_r = int(r_row["ord"]) == 1
+                if ev_r >= 1.10 and wp_r >= 0.08:
+                    val_only_staked += 1.0
+                    if won_r:
+                        val_only_returned += ro_f
+                b_r = ro_f - 1.0
+                k_frac = max(0.0, (wp_r * b_r - (1.0 - wp_r)) / max(b_r, 1e-6)) * 0.25
+                k_stake = min(k_frac, 0.10)
+                if k_stake > 0.005:
+                    kelly_staked += k_stake
+                    if won_r:
+                        kelly_returned += k_stake * ro_f
 
         pred_top3_idxs = set(grp.nlargest(3, "pred_top3").index.tolist())
         actual_top3_idxs = set(grp[grp["ord"] <= 3].index.tolist())
@@ -579,6 +1009,22 @@ def train_model(
                 bt["returned"] += odds_f
         bt["y"].extend(grp["is_win"].to_list())
         bt["p"].extend(grp["pred_win"].to_list())
+
+        # Per-distance accumulation
+        bd = by_dist_acc.setdefault(dist_ko, {"races": 0, "wins": 0, "places": 0, "y": [], "p": []})
+        bd["races"] += 1
+        bd["wins"] += is_hit
+        bd["places"] += is_place
+        bd["y"].extend(grp["is_win"].to_list())
+        bd["p"].extend(grp["pred_win"].to_list())
+
+        # Per-field-size accumulation
+        bf = by_field_acc.setdefault(field_bucket, {"races": 0, "wins": 0, "places": 0, "y": [], "p": []})
+        bf["races"] += 1
+        bf["wins"] += is_hit
+        bf["places"] += is_place
+        bf["y"].extend(grp["is_win"].to_list())
+        bf["p"].extend(grp["pred_win"].to_list())
 
         # Monthly trend accumulation
         bm = by_month_acc.setdefault(ym, {"races": 0, "wins": 0, "places": 0, "y": [], "p": []})
@@ -612,6 +1058,50 @@ def train_model(
             }
         )
 
+    dist_en_map = {"단거리": "Sprint (≤1200m)", "중거리": "Middle (1300-1600m)", "장거리": "Long (≥1700m)"}
+    by_distance_metrics = []
+    for dk in ("단거리", "중거리", "장거리"):
+        if dk not in by_dist_acc:
+            continue
+        d = by_dist_acc[dk]
+        y_arr = np.array(d["y"], dtype=float)
+        p_arr = np.array(d["p"], dtype=float)
+        by_distance_metrics.append(
+            {
+                "category_ko": dk,
+                "category_en": dist_en_map.get(dk, dk),
+                "races": d["races"],
+                "win_pct": round(d["wins"] / max(d["races"], 1) * 100, 1),
+                "place_pct": round(d["places"] / max(d["races"], 1) * 100, 1),
+                "brier": round(_brier_score(y_arr, p_arr), 4),
+                "log_loss": round(_binary_log_loss(y_arr, p_arr), 4),
+            }
+        )
+
+    field_labels = {
+        "small": ("Small Field (≤9)", "소편성 (9두 이하)"),
+        "large": ("Large Field (10+)", "대편성 (10두 이상)"),
+    }
+    by_field_metrics = []
+    for fk in ("small", "large"):
+        if fk not in by_field_acc:
+            continue
+        d = by_field_acc[fk]
+        y_arr = np.array(d["y"], dtype=float)
+        p_arr = np.array(d["p"], dtype=float)
+        by_field_metrics.append(
+            {
+                "bucket": fk,
+                "label_en": field_labels[fk][0],
+                "label_ko": field_labels[fk][1],
+                "races": d["races"],
+                "win_pct": round(d["wins"] / max(d["races"], 1) * 100, 1),
+                "place_pct": round(d["places"] / max(d["races"], 1) * 100, 1),
+                "brier": round(_brier_score(y_arr, p_arr), 4),
+                "log_loss": round(_binary_log_loss(y_arr, p_arr), 4),
+            }
+        )
+
     # Market-implied baseline comparison on held-out validation races
     mkt_probs_val = X_val["implied_prob_norm"].to_numpy(dtype=float)
     meta_val["mkt_prob"] = mkt_probs_val
@@ -637,6 +1127,8 @@ def train_model(
         )
 
     roi_overall = round(((total_returned - total_staked) / total_staked) * 100, 1) if total_staked > 0 else None
+    kelly_roi = round(((kelly_returned - kelly_staked) / kelly_staked) * 100, 1) if kelly_staked > 0 else None
+    value_only_roi = round(((val_only_returned - val_only_staked) / val_only_staked) * 100, 1) if val_only_staked > 0 else None
     avg_win_odds = round(float(np.mean(winning_odds_list)), 2) if winning_odds_list else None
 
     metrics = {
@@ -649,11 +1141,16 @@ def train_model(
         "win_log_loss": round(_binary_log_loss(y_win_val, val_win_probs), 4),
         "top3_brier_score": round(_brier_score(y_top3_val, val_top3_probs), 4),
         "flat_bet_roi_pct": roi_overall,
+        "kelly_roi_pct": kelly_roi,
+        "value_only_roi_pct": value_only_roi,
+        "value_only_bets": int(val_only_staked),
         "avg_winning_odds": avg_win_odds,
         "market_baseline_win_pct": mkt_win_pct,
         "market_baseline_log_loss": mkt_log_loss,
         "market_baseline_brier": mkt_brier,
         "by_track": by_track_metrics,
+        "by_distance": by_distance_metrics,
+        "by_field_size": by_field_metrics,
         "monthly_trend": monthly_trend,
     }
 
@@ -671,11 +1168,17 @@ def train_model(
 
     win_model = RaceSoftmaxModel(feature_cols=FEATURE_COLUMNS).fit(X_full, race_ids_full, y_win_full)
     win_model.temperature_ = cal_t_full
+    mlp_win_model = RaceMLPModel(feature_cols=FEATURE_COLUMNS).fit(X_full, race_ids_full, y_win_full)
+    mlp_win_model.temperature_ = max(cal_t_mlp, 1.2)
     top3_model = LogisticTop3Model(feature_cols=FEATURE_COLUMNS).fit(X_full, y_top3_full)
     fundamental_win_model = RaceSoftmaxModel(feature_cols=FUNDAMENTAL_FEATURE_COLUMNS).fit(
         X_full, race_ids_full, y_win_full
     )
     fundamental_win_model.temperature_ = max(cal_t_fund, 1.4)
+    fundamental_mlp_win_model = RaceMLPModel(feature_cols=FUNDAMENTAL_FEATURE_COLUMNS).fit(
+        X_full, race_ids_full, y_win_full
+    )
+    fundamental_mlp_win_model.temperature_ = max(cal_t_fund_mlp, 1.4)
     fundamental_top3_model = LogisticTop3Model(feature_cols=FUNDAMENTAL_FEATURE_COLUMNS).fit(
         X_full, y_top3_full
     )
@@ -709,11 +1212,14 @@ def train_model(
         tm = LogisticTop3Model(feature_cols=FEATURE_COLUMNS).fit(xs, yt)
         fwm = RaceSoftmaxModel(feature_cols=FUNDAMENTAL_FEATURE_COLUMNS).fit(xs, rs, yw)
         fwm.temperature_ = t_fund
+        fmlp = RaceMLPModel(feature_cols=FUNDAMENTAL_FEATURE_COLUMNS).fit(xs, rs, yw)
+        fmlp.temperature_ = max(t_fund, 1.4)
         ftm = LogisticTop3Model(feature_cols=FUNDAMENTAL_FEATURE_COLUMNS).fit(xs, yt)
         return {
             "win": wm,
             "top3": tm,
             "fund_win": fwm,
+            "fund_mlp": fmlp,
             "fund_top3": ftm,
             "cal_t_full": t_full,
             "cal_t_fund": t_fund,
@@ -751,7 +1257,7 @@ def train_model(
         "dedicated_jeju_model": 2 in track_models,
         "dedicated_thoroughbred_model": (1 in track_models) or (3 in track_models),
         "date_range": f"{unique_dates[0]} ~ {unique_dates[-1]}",
-        "model_type": "Per-Track Calibrated Benter Softmax (Seoul / Busan / Jeju Separate Calibration)",
+        "model_type": "Per-Track Calibrated Ensemble (65% Benter Softmax + 35% Non-Linear MLP)",
     }
 
     bundle = ModelBundle(
@@ -763,6 +1269,8 @@ def train_model(
         metrics=metrics,
         feature_importances=feature_importances,
         training_summary=training_summary,
+        mlp_win_model=mlp_win_model,
+        fundamental_mlp_win_model=fundamental_mlp_win_model,
         track_models=track_models,
         jeju_win_model=j_wm,
         jeju_top3_model=j_tm,
@@ -827,14 +1335,21 @@ def predict_race(bundle: ModelBundle, race_data: dict[str, Any]) -> dict[str, An
     if meet_val in t_models:
         tm_entry = t_models[meet_val]
         m_win = tm_entry["fund_win"]
+        m_mlp = tm_entry.get("fund_mlp")
         m_top3 = tm_entry["fund_top3"]
-        model_used = f"Dedicated {t_info['name_en']} Model" + (" (+Live Odds Blend)" if has_live_odds else " (Fundamental)")
+        model_used = f"Dedicated {t_info['name_en']} Ensemble" + (" (+Live Odds)" if has_live_odds else " (Softmax+MLP)")
     else:
         m_win = bundle.fundamental_win_model
+        m_mlp = getattr(bundle, "fundamental_mlp_win_model", None)
         m_top3 = bundle.fundamental_top3_model
-        model_used = "Unified KRA Model" + (" (+Live Odds Blend)" if has_live_odds else " (Fundamental)")
+        model_used = "Unified KRA Ensemble" + (" (+Live Odds)" if has_live_odds else " (Softmax+MLP)")
 
-    fund_win_probs = m_win.predict_race_probs(X_race)
+    lin_win_probs = m_win.predict_race_probs(X_race)
+    if m_mlp is not None:
+        mlp_win_probs = m_mlp.predict_race_probs(X_race)
+        fund_win_probs = _blend_race_probs(lin_win_probs, mlp_win_probs, w_mlp=0.35)
+    else:
+        fund_win_probs = lin_win_probs
     raw_top3 = m_top3.predict_probs(X_race)
     fund_top3_probs = _normalize_top3_probs(raw_top3, len(entries))
 
@@ -974,11 +1489,16 @@ def predict_race(bundle: ModelBundle, race_data: dict[str, Any]) -> dict[str, An
 
     meet = int(race_data.get("meet", 1))
     track_info = TRACKS.get(meet, TRACKS[1])
+    t_en = race_data.get("track_en", track_info["name_en"])
+    t_ko = race_data.get("track_ko", track_info["name_ko"])
     exotics = _harville_exotics(
         predictions,
-        track_en=race_data.get("track_en", track_info["name_en"]),
-        track_ko=race_data.get("track_ko", track_info["name_ko"]),
+        track_en=t_en,
+        track_ko=t_ko,
     )
+    banker_tickets = _build_banker_tickets(predictions)
+    feat_by_no = {int(entries[i].get("chul_no") or (i + 1)): X_race.iloc[i] for i in range(len(entries))}
+    dark_horses = _detect_dark_horses(predictions, feat_by_no, t_en, t_ko)
     value_picks = [p for p in predictions if p["is_value"]]
     rc_dist = int(race_data.get("rc_dist", 1200))
     dist_ko, dist_en = get_distance_category(rc_dist)
@@ -990,8 +1510,8 @@ def predict_race(bundle: ModelBundle, race_data: dict[str, Any]) -> dict[str, An
             "race_id": race_data.get("race_id", "custom"),
             "rc_date": race_data.get("rc_date", ""),
             "meet": meet,
-            "track_en": race_data.get("track_en", track_info["name_en"]),
-            "track_ko": race_data.get("track_ko", track_info["name_ko"]),
+            "track_en": t_en,
+            "track_ko": t_ko,
             "track_characteristics": track_info["characteristics"],
             "rc_no": race_data.get("rc_no", 1),
             "rc_dist": rc_dist,
@@ -1016,4 +1536,6 @@ def predict_race(bundle: ModelBundle, race_data: dict[str, Any]) -> dict[str, An
         "top_pick": predictions[0],
         "value_picks": value_picks[:3],
         "exotics": exotics,
+        "banker_tickets": banker_tickets,
+        "dark_horses": dark_horses,
     }
