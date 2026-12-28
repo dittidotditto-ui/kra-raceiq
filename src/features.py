@@ -266,6 +266,8 @@ class HistoricalStatsTracker:
         hr_key = self._horse_key(row)
         rc_dist = int(row.get("rc_dist") or 1200)
         secs = self.horse_sectionals.get(hr_key, [])
+        h_hist = self.horse.get(hr_key, [])
+        recent_finishes = "-".join(str(r[1]) for r in h_hist[-5:]) if h_hist else None
         if not secs:
             return {
                 "avg_s1f": None,
@@ -275,6 +277,7 @@ class HistoricalStatsTracker:
                 "last_corners": None,
                 "last_final_time": None,
                 "best_dist_time": None,
+                "recent_finishes": recent_finishes,
             }
         recent = secs[-5:]
         s1fs = [s["s1f"] for s in recent if s.get("s1f")]
@@ -330,6 +333,7 @@ class HistoricalStatsTracker:
             "avg_stretch_gain": float(np.mean(stretch_gains)) if stretch_gains else 0.0,
             "last_final_time": round(float(last_time), 2) if last_time else None,
             "best_dist_time": round(float(best_dist_time), 2) if best_dist_time else None,
+            "recent_finishes": recent_finishes,
         }
 
     def get_entity_features(self, row: dict[str, Any]) -> dict[str, float]:

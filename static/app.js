@@ -819,12 +819,30 @@ function renderPrediction(data) {
       if (p.avg_s1f) secParts.push(`S1F ${p.avg_s1f}`);
       if (p.avg_g3f) secParts.push(`G3F ${p.avg_g3f}`);
       if (p.avg_g1f) secParts.push(`G1F ${p.avg_g1f}`);
-      const secLine1 = secParts.length ? secParts.join(" · ") : (p.avg_speed_mps ? `${p.avg_speed_mps} m/s` : "-");
+      let secLine1 = secParts.length ? secParts.join(" · ") : (p.avg_speed_mps ? `${p.avg_speed_mps} m/s` : "");
+      if (!secLine1) {
+        if (p.recent_finishes) {
+          secLine1 = currentLang === "ko" ? `최근 착순: ${p.recent_finishes}` : `Recent: ${p.recent_finishes}`;
+        } else if (p.hr_starts > 0) {
+          secLine1 = currentLang === "ko"
+            ? `통산 ${p.hr_starts}전 ${p.hr_wins ?? 0}승 (연승 ${p.hr_top3_rate}%)`
+            : `${p.hr_starts}st ${p.hr_wins ?? 0}W (Top3 ${p.hr_top3_rate}%)`;
+        } else {
+          secLine1 = currentLang === "ko" ? "신마 (첫 출주)" : "Debut Runner";
+        }
+      }
       const timeLabel = currentLang === "ko" ? "기록" : "Time";
       const secParts2 = [];
       if (p.last_corners) secParts2.push(`1C-4C: ${p.last_corners}`);
       if (p.final_time) secParts2.push(`${timeLabel} ${p.final_time}`);
-      const secLine2 = secParts2.length ? secParts2.join(" · ") : (currentLang === "ko" ? "과거 기록 없음" : "No prior time");
+      if (p.recent_finishes && secParts.length) {
+        secParts2.push(currentLang === "ko" ? `최근 ${p.recent_finishes}` : `Last ${p.recent_finishes}`);
+      }
+      const secLine2 = secParts2.length
+        ? secParts2.join(" · ")
+        : (p.hr_starts > 0 || p.recent_finishes
+            ? (currentLang === "ko" ? "구간·코너 API 미제공 (최근성적 반영)" : "Sectionals N/A in API (form active)")
+            : (currentLang === "ko" ? "과거 출주 기록 없음" : "No prior starts"));
       return `
         <tr class="${p.pred_rank === 1 ? "top-pick-row" : ""}">
           <td><span class="rank-badge ${p.pred_rank === 1 ? "rank-1" : ""}">#${p.pred_rank}</span></td>

@@ -251,21 +251,33 @@ def _parse_kra_response(resp: httpx.Response) -> tuple[list[dict[str, Any]], int
 
 
 def _parse_race_time_sec(val: Any) -> float | None:
-    """Parse KRA race time whether formatted as '1:13.4' or '73.4' into seconds."""
+    """Parse KRA race time from '1:13.4', \"1'13\\\"4\", '1분13.4초', '73.4', or '1134' into seconds."""
     if val is None or val == "":
         return None
     s = str(val).strip()
-    if ":" in s:
-        parts = s.split(":")
-        try:
-            mins = float(parts[0])
-            secs = float(parts[1])
-            total = mins * 60.0 + secs
-            return round(total, 2) if total > 0 else None
-        except (ValueError, IndexError):
-            return None
+    if not s or s in ("0", "0.0", "0:00.0", "-"):
+        return None
+    # Handle 1:13.4, 1'13"4, 1분13.4초
+    m = re.match(r"^(\d+)\s*[:'분]\s*(\d+(?:\.\d+)?)\s*(?:[\"초]\s*(\d+))?", s)
+    if m:
+        mins = float(m.group(1))
+        secs = float(m.group(2))
+        if m.group(3):
+            secs = float(f"{int(secs)}.{m.group(3)}")
+        total = mins * 60.0 + secs
+        return round(total, 2) if 15.0 <= total <= 300.0 else None
     f = _safe_float(s, 0.0)
-    return round(f, 2) if f > 0 else None
+    if 15.0 <= f <= 300.0:
+        return round(f, 2)
+    # Compact 4-digit KRA format like 1134 -> 1 min 13.4 sec (73.4s)
+    if 1000.0 <= f <= 3599.0 and f == int(f):
+        iv = int(f)
+        mins = iv // 1000
+        secs = (iv % 1000) / 10.0
+        total = mins * 60.0 + secs
+        if 40.0 <= total <= 260.0:
+            return round(total, 2)
+    return None
 
 
 def _normalize_entry(it: dict[str, Any], clean_date: str, meet: int, default_rc_no: int, idx: int) -> dict[str, Any]:
@@ -300,10 +312,10 @@ def _normalize_entry(it: dict[str, Any], clean_date: str, meet: int, default_rc_
         if rk_val.isdigit() and 1 <= int(rk_val) <= 20:
             ord_int = int(rk_val)
 
-    rc_time = _parse_race_time_sec(_get("rcTime", "rc_time"))
-    s1f = _safe_float(_get("s1f", "seS1fAccTime", "s1fTime", "s1f_time"), 0.0)
-    g3f = _safe_float(_get("g3f", "seG3fAccTime", "g3fTime", "g3f_time"), 0.0)
-    g1f = _safe_float(_get("g1f", "seG1fAccTime", "g1fTime", "g1f_time"), 0.0)
+    rc_time = _parse_race_time_sec(_get("rcTime", "rc_time", "recTime", "rcTm", "rTime", "hrTime", "rcTime1", "bestTime"))
+    s1f = _safe_float(_get("s1f", "s1fAccTime", "seS1fAccTime", "s1fTime", "s1f_time"), 0.0)
+    g3f = _safe_float(_get("g3f", "g3fAccTime", "seG3fAccTime", "g3fTime", "g3f_time"), 0.0)
+    g1f = _safe_float(_get("g1f", "g1fAccTime", "seG1fAccTime", "g1fTime", "g1f_time"), 0.0)
     # Real corner passing orders (1C, 2C, 3C, 4C) — DO NOT use `stOrd` (start/sort order, not a corner!)
     ord1c_real = _safe_int(_get("ord1c", "passOrd1c", "ord_1c", "ordB1f"), 0)
     ord2c = _safe_int(_get("ord2c", "passOrd2c", "ord_2c"), 0)

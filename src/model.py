@@ -242,10 +242,10 @@ class RaceMLPModel:
 
     def __init__(
         self,
-        hidden_dim: int = 20,
+        hidden_dim: int = 16,
         l2: float = 0.06,
-        lr: float = 0.025,
-        epochs: int = 180,
+        lr: float = 0.04,
+        epochs: int = 80,
         feature_cols: list[str] | None = None,
         seed: int = 42,
     ) -> None:
@@ -1452,6 +1452,7 @@ def predict_race(bundle: ModelBundle, race_data: dict[str, Any]) -> dict[str, An
                 "last_corners": sec["last_corners"],
                 "final_time": final_time_str,
                 "avg_speed_mps": sec["avg_speed_mps"],
+                "recent_finishes": sec.get("recent_finishes"),
                 "days_since_last_race": int(feat_row["days_since_last_race"]),
                 "is_layoff_horse": bool(feat_row["is_layoff_horse"] >= 1.0),
                 "age": int(entry.get("age") or 4),
