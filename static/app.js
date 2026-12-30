@@ -81,6 +81,7 @@ const I18N = {
     btn_sync_30: "Sync Last 30 Days",
     btn_sync_90: "Sync Last 90 Days",
     btn_sync_365: "Sync 1 Year (Incremental)",
+    btn_sync_1095: "🔥 Sync 3 Years (Max ~1095d)",
     th_brier: "Brier",
     autosync_label_html: "<strong>Auto-Sync after race days</strong> — Check every 30 min for newly finished races, retrain model, and refresh next week's schedule automatically.",
     step3_tag: "STEP 3",
@@ -236,6 +237,7 @@ const I18N = {
     btn_sync_30: "최근 30일 동기화",
     btn_sync_90: "최근 90일 동기화",
     btn_sync_365: "최근 1년 누적 동기화 (중복제외)",
+    btn_sync_1095: "🔥 최근 3년 전체 동기화 (최대)",
     th_brier: "브라이어",
     autosync_label_html: "<strong>경주일 자동 동기화</strong> — 30분마다 새로 종료된 경주 결과를 자동 확인하여 DB 업데이트, 모델 재학습 및 다음 주 경주 예측을 최신화합니다.",
     step3_tag: "3단계",
@@ -1347,25 +1349,69 @@ async function init() {
       const origText = btn.textContent;
       btn.disabled = true;
       btn.textContent = currentLang === "ko" ? "동기화 중..." : "Syncing KRA...";
+      let totalRaces = 0;
+      let totalRows = 0;
+      let batch = 0;
+      const maxBatches = days >= 1000 ? 5 : days >= 300 ? 3 : 1;
       try {
-        const res = await fetchJSON("/api/kra/sync-and-retrain", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            service_key: document.getElementById("kra-key").value.trim(),
-            days_back: days,
-          }),
-        });
+        while (batch < maxBatches) {
+          batch += 1;
+          const isFinalBatch = batch === maxBatches;
+          if (maxBatches > 1) {
+            btn.textContent = currentLang === "ko"
+              ? `동기화 중 (${batch}/${maxBatches})...`
+              : `Syncing (${batch}/${maxBatches})...`;
+            showMsg(
+              "sync-msg",
+              currentLang === "ko"
+                ? `배치 ${batch}/${maxBatches} 동기화 중... (현재까지 +${totalRaces}경주 저장됨)`
+                : `Running batch ${batch}/${maxBatches}... (+${totalRaces} races saved so far)`,
+              true
+            );
+          }
+          const res = await fetchJSON("/api/kra/sync-and-retrain", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              service_key: document.getElementById("kra-key").value.trim(),
+              days_back: days,
+              max_calls: 220,
+              retrain: isFinalBatch,
+            }),
+          });
+          totalRaces += res.races_synced || 0;
+          totalRows += res.rows_synced || 0;
+          if (!res.remaining_pairs || res.remaining_pairs <= 0 || res.races_synced === 0) {
+            if (!res.retrained_on_real_data && totalRaces > 0) {
+              await fetchJSON("/api/retrain", { method: "POST" });
+            }
+            break;
+          }
+        }
         showMsg(
           "sync-msg",
           currentLang === "ko"
-            ? `실제 경주 ${res.races_synced}건(${res.rows_synced}두) 동기화 완료! ${res.retrained_on_real_data ? "실제 데이터로 모델 재학습 완료!" : ""}`
-            : `Synced ${res.races_synced} real races (${res.rows_synced} runners). ${res.retrained_on_real_data ? "Model retrained on 100% REAL KRA data!" : ""}`,
+            ? `실제 경주 총 +${totalRaces}건(${totalRows}두) 동기화 및 모델 재학습 완료!`
+            : `Synced +${totalRaces} real races (${totalRows} runners) and retrained the ML ensemble!`,
           true
         );
         await refreshAll();
       } catch (err) {
-        showMsg("sync-msg", err.message);
+        if (totalRaces > 0) {
+          try {
+            await fetchJSON("/api/retrain", { method: "POST" });
+            await refreshAll();
+          } catch (_) {}
+          showMsg(
+            "sync-msg",
+            currentLang === "ko"
+              ? `일부 동기화 완료 (+${totalRaces}경주 저장 및 재학습됨). 중단 사유: ${err.message} (내일 이어서 누르면 누적됩니다)`
+              : `Saved +${totalRaces} races & retrained before stopping: ${err.message} (click again tomorrow to continue incrementally)`,
+            true
+          );
+        } else {
+          showMsg("sync-msg", err.message);
+        }
       } finally {
         btn.disabled = false;
         btn.textContent = origText;

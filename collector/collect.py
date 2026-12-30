@@ -18,7 +18,7 @@ import asyncio
 import logging
 import os
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -27,12 +27,11 @@ if str(ROOT_DIR) not in sys.path:
 
 import httpx
 
-from src.kra_api import fetch_historical_results_range, today_kst
+from src.kra_api import KRAOpenAPIClient, today_kst
 from src.model import train_model
 from src.storage import (
     get_saved_api_key,
     get_synced_date_meets,
-    grade_pending_predictions,
     init_db,
     log_sync,
     upsert_race_results,
@@ -64,26 +63,37 @@ async def run_collection(days: int, ping_render: str | None) -> int:
         logger.error("No KRA API key found. Set KRA_API_KEY env var or save it in the web UI first.")
         return 1
 
-    logger.info("Starting KRA historical sync (last %d days)...", days)
-    skip_pairs = get_synced_date_meets()
-    rows, summary = await fetch_historical_results_range(
-        api_key=api_key,
-        days_back=days,
-        meets=[1, 2, 3],
-        skip_pairs=skip_pairs,
-    )
-    saved = upsert_race_results(rows) if rows else 0
-    races_added = len({r["race_id"] for r in rows}) if rows else 0
-    log_sync(
-        sync_type=f"collector_{days}d",
-        races_added=races_added,
-        entries_added=saved,
-        date_from=summary.get("date_from", ""),
-        date_to=summary.get("date_to", ""),
-        status="ok",
-    )
-    graded = grade_pending_predictions()
-    logger.info("Sync complete: +%d races (+%d entries), graded %d pending predictions.", races_added, saved, graded)
+    days = min(max(days, 1), 1095)
+    logger.info("Starting KRA historical sync (last %d days, max 3 years)...", days)
+    today = today_kst()
+    start_date = (today - timedelta(days=days)).strftime("%Y%m%d")
+    end_date = today.strftime("%Y%m%d")
+    client = KRAOpenAPIClient(service_key=api_key)
+
+    total_races = 0
+    total_rows = 0
+    for batch_i in range(1, 6):
+        skip_pairs = get_synced_date_meets()
+        rows, api_calls = await client.fetch_results_range(
+            start_date=start_date,
+            end_date=end_date,
+            meets=[1, 2, 3],
+            skip_pairs=skip_pairs,
+            max_calls=220,
+        )
+        saved = upsert_race_results(rows) if rows else {"races_saved": 0, "rows_saved": 0}
+        races_added = saved["races_saved"]
+        rows_added = saved["rows_saved"]
+        total_races += races_added
+        total_rows += rows_added
+        rem = int(getattr(client, "last_remaining_pairs", 0))
+        logger.info("Batch %d: +%d races (+%d entries), calls=%d, remaining=%d", batch_i, races_added, rows_added, api_calls, rem)
+        if rem <= 0 or races_added == 0:
+            break
+
+    log_sync(start_date, end_date, total_races, total_rows, note=f"collector_{days}d")
+    logger.info("Sync complete: +%d races (+%d entries).", total_races, total_rows)
+    races_added = total_races
 
     if races_added > 0 or not (ROOT_DIR / "models" / "kra_model.joblib").exists():
         logger.info("Retraining KRA RaceIQ ensemble model...")

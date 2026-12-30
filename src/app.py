@@ -71,6 +71,8 @@ async def _run_sync_and_retrain(
     end_date: str,
     meets: list[int] | None = None,
     note: str = "manual_sync",
+    max_calls: int = 220,
+    retrain: bool = True,
 ) -> dict[str, Any]:
     client = KRAOpenAPIClient(service_key=service_key or None)
     already_synced = get_synced_date_meets()
@@ -79,13 +81,15 @@ async def _run_sync_and_retrain(
         end_date=end_date,
         meets=meets or [1, 2, 3],
         skip_pairs=already_synced,
+        max_calls=max_calls,
     )
+    remaining_pairs = int(getattr(client, "last_remaining_pairs", 0))
     saved = upsert_race_results(rows)
     log_sync(start_date, end_date, saved["races_saved"], saved["rows_saved"], note=note)
 
     retrained = False
     stats = get_history_stats()
-    if stats["total_races"] >= 3:
+    if retrain and stats["total_races"] >= 3:
         real_df = load_real_history_df()
         bundle = train_model(history_df=real_df, save=True, data_source="real")
         _state["bundle"] = bundle
@@ -95,23 +99,25 @@ async def _run_sync_and_retrain(
 
     # Also attempt to refresh the next upcoming real KRA race day automatically
     loaded_upcoming = 0
-    upcoming_dates = get_upcoming_kra_dates(days_ahead=10)
-    for d_info in upcoming_dates[:3]:
-        try:
-            sched = await client.fetch_day_schedule(rc_date=d_info["rc_date"], meet=None)
-            if sched:
-                _state["live_races"] = sched
-                _state["active_race_mode"] = "live"
-                loaded_upcoming = len(sched)
-                break
-        except Exception:
-            continue
+    if retrain:
+        upcoming_dates = get_upcoming_kra_dates(days_ahead=10)
+        for d_info in upcoming_dates[:3]:
+            try:
+                sched = await client.fetch_day_schedule(rc_date=d_info["rc_date"], meet=None)
+                if sched:
+                    _state["live_races"] = sched
+                    _state["active_race_mode"] = "live"
+                    loaded_upcoming = len(sched)
+                    break
+            except Exception:
+                continue
 
     return {
         "status": "synced",
         "start_date": start_date,
         "end_date": end_date,
         "api_calls": api_calls,
+        "remaining_pairs": remaining_pairs,
         "races_synced": saved["races_saved"],
         "rows_synced": saved["rows_saved"],
         "retrained_on_real_data": retrained,
@@ -170,14 +176,23 @@ async def _bootstrap_cloud_sync() -> None:
             except Exception:
                 continue
 
-        # Step 2: Sync historical results & retrain on real data
-        # Use 45 days on cold boot (~45 API calls total) to stay well within data.go.kr's 1,000/day free quota
+        # Step 2: Progressive historical sync & retrain on real data
+        # Stage A: Fast initial 90-day sync (~75 calls, ~450-500 races) so real model is live quickly
+        # Stage B: Background backfill up to SYNC_STARTUP_DAYS (default 270 days ~ 1,500+ races, max 1095)
         stats = get_history_stats()
         today = today_kst()
-        days = 45 if stats["total_races"] < 10 else 7
-        start = (today - timedelta(days=days)).strftime("%Y%m%d")
-        end = today.strftime("%Y%m%d")
-        await _run_sync_and_retrain(key, start, end, [1, 2, 3], note="startup_auto_sync")
+        target_days = min(max(int(os.getenv("SYNC_STARTUP_DAYS", "270")), 45), 1095)
+        if stats["total_races"] < 10:
+            s1 = (today - timedelta(days=90)).strftime("%Y%m%d")
+            e1 = today.strftime("%Y%m%d")
+            await _run_sync_and_retrain(key, s1, e1, [1, 2, 3], note="startup_stage1_90d", max_calls=90)
+            if target_days > 90:
+                s2 = (today - timedelta(days=target_days)).strftime("%Y%m%d")
+                await _run_sync_and_retrain(key, s2, e1, [1, 2, 3], note=f"startup_stage2_{target_days}d", max_calls=200)
+        else:
+            s1 = (today - timedelta(days=7)).strftime("%Y%m%d")
+            e1 = today.strftime("%Y%m%d")
+            await _run_sync_and_retrain(key, s1, e1, [1, 2, 3], note="startup_auto_sync", max_calls=40)
     except Exception:
         return
     finally:
@@ -270,6 +285,8 @@ class KRASyncRequest(BaseModel):
     start_date: str | None = None
     end_date: str | None = None
     meets: list[int] = [1, 2, 3, 4]
+    retrain: bool = True
+    max_calls: int = 220
 
 
 class SaveKeyRequest(BaseModel):
@@ -415,12 +432,20 @@ async def sync_and_retrain(req: KRASyncRequest) -> dict[str, Any]:
         s_date = req.start_date.replace("-", "").strip()
         e_date = req.end_date.replace("-", "").strip()
     else:
-        days = req.days_back or 30
+        days = min(max(int(req.days_back or 30), 1), 1095)
         s_date = (today - timedelta(days=days)).strftime("%Y%m%d")
         e_date = today.strftime("%Y%m%d")
 
     try:
-        return await _run_sync_and_retrain(key, s_date, e_date, req.meets, note="manual_sync")
+        return await _run_sync_and_retrain(
+            key,
+            s_date,
+            e_date,
+            req.meets,
+            note="manual_sync",
+            max_calls=min(max(int(req.max_calls or 220), 20), 260),
+            retrain=bool(req.retrain),
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:

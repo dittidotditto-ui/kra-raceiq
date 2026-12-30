@@ -673,20 +673,30 @@ class KRAOpenAPIClient:
         clean_date = rc_date.replace("-", "").strip()
 
         async def _run(c: httpx.AsyncClient) -> list[dict[str, Any]]:
-            # Try corner-rich API4_3 / API4_2 first if enabled on user's key, else use verified getracedetailresult
+            # Probe corner-rich API4_3 / API4_2 once; if unsupported on this key, skip straight to getracedetailresult
             items: list[dict[str, Any]] = []
-            for ep in (*RACE_RESULT_CORNER_ENDPOINTS, RACE_RESULT_ENDPOINT):
-                try:
-                    items = await self._fetch_paginated(
-                        c,
-                        ep,
-                        {"meet": meet, "rc_date": clean_date},
-                        max_pages=4,
-                    )
-                    if items:
-                        break
-                except Exception:
-                    continue
+            if not getattr(self, "_skip_corner_endpoints", False):
+                for ep in RACE_RESULT_CORNER_ENDPOINTS:
+                    try:
+                        items = await self._fetch_paginated(
+                            c,
+                            ep,
+                            {"meet": meet, "rc_date": clean_date},
+                            max_pages=4,
+                        )
+                        if items:
+                            break
+                    except Exception:
+                        continue
+                if not items:
+                    self._skip_corner_endpoints = True
+            if not items:
+                items = await self._fetch_paginated(
+                    c,
+                    RACE_RESULT_ENDPOINT,
+                    {"meet": meet, "rc_date": clean_date},
+                    max_pages=4,
+                )
             if not items:
                 return []
             entries = [
@@ -706,13 +716,13 @@ class KRAOpenAPIClient:
         end_date: str,
         meets: list[int] | None = None,
         skip_pairs: set[tuple[str, int]] | None = None,
-        max_calls: int = 160,
+        max_calls: int = 220,
     ) -> tuple[list[dict[str, Any]], int]:
         """
         Smartly iterate over KRA race days (Fri/Sat/Sun) between start_date and end_date
         and fetch finished race results, skipping already-synced (date, meet) pairs
         to preserve data.go.kr daily quota.
-        Returns (rows, api_calls_made).
+        Returns (rows, api_calls_made). Also sets self.last_remaining_pairs.
         """
         if not self.service_key:
             raise ValueError("Missing KRA Open API service key (data.go.kr).")
@@ -736,11 +746,13 @@ class KRAOpenAPIClient:
                     tasks_spec.append((d_str, m))
             cur -= timedelta(days=1)
 
+        total_pending = len(tasks_spec)
         if max_calls > 0 and len(tasks_spec) > max_calls:
             tasks_spec = tasks_spec[:max_calls]
+        self.last_remaining_pairs = max(0, total_pending - len(tasks_spec))
 
         all_rows: list[dict[str, Any]] = []
-        sem = asyncio.Semaphore(2)  # polite concurrency against data.go.kr
+        sem = asyncio.Semaphore(4)  # polite concurrency against data.go.kr
 
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             async def _fetch_one(d_str: str, m: int) -> list[dict[str, Any]]:
