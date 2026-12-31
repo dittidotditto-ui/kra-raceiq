@@ -91,7 +91,8 @@ async def _run_sync_and_retrain(
     stats = get_history_stats()
     if retrain and stats["total_races"] >= 3:
         real_df = load_real_history_df()
-        bundle = train_model(history_df=real_df, save=True, data_source="real")
+        # Run CPU-bound training in a worker thread so FastAPI /health and /api/status never freeze
+        bundle = await asyncio.to_thread(train_model, real_df, True, "real")
         _state["bundle"] = bundle
         retrained = True
     else:
@@ -700,7 +701,8 @@ async def upload_real_history_csv(file: UploadFile = File(...)) -> dict[str, Any
     stats = get_history_stats()
     retrained = False
     if stats["total_races"] >= 3:
-        bundle = train_model(history_df=load_real_history_df(), save=True, data_source="real")
+        real_df = load_real_history_df()
+        bundle = await asyncio.to_thread(train_model, real_df, True, "real")
         _state["bundle"] = bundle
         retrained = True
     else:

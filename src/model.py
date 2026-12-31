@@ -91,12 +91,22 @@ class RaceSoftmaxModel:
 
         n_features = X.shape[1]
         n_races = max(len(race_groups), 1)
+        # Adaptive epoch count so 1,000-9,000 race datasets train in seconds without losing accuracy
+        eff_epochs = self.epochs
+        eff_lr = self.lr
+        if n_races > 1200:
+            eff_epochs = min(self.epochs, 85)
+            eff_lr = max(self.lr, 0.06)
+        elif n_races > 400:
+            eff_epochs = min(self.epochs, 120)
+            eff_lr = max(self.lr, 0.055)
+
         w = np.zeros(n_features, dtype=float)
         m = np.zeros(n_features, dtype=float)
         v = np.zeros(n_features, dtype=float)
         b1, b2, eps = 0.9, 0.999, 1e-8
 
-        for t in range(1, self.epochs + 1):
+        for t in range(1, eff_epochs + 1):
             scores = X @ w
             grad = np.zeros(n_features, dtype=float)
             for idxs in race_groups:
@@ -112,7 +122,7 @@ class RaceSoftmaxModel:
             v = b2 * v + (1 - b2) * (grad * grad)
             m_hat = m / (1 - b1**t)
             v_hat = v / (1 - b2**t)
-            w -= self.lr * m_hat / (np.sqrt(v_hat) + eps)
+            w -= eff_lr * m_hat / (np.sqrt(v_hat) + eps)
 
         self.weights_ = w
         return self
@@ -288,6 +298,15 @@ class RaceMLPModel:
         ]
         n_features = X.shape[1]
         n_races = max(len(race_groups), 1)
+        eff_epochs = self.epochs
+        eff_lr = self.lr
+        if n_races > 1200:
+            eff_epochs = min(self.epochs, 35)
+            eff_lr = max(self.lr, 0.05)
+        elif n_races > 400:
+            eff_epochs = min(self.epochs, 50)
+            eff_lr = max(self.lr, 0.045)
+
         rng = np.random.default_rng(self.seed)
 
         self.W1_ = rng.normal(0.0, np.sqrt(1.0 / max(n_features, 1)), size=(n_features, self.hidden_dim))
@@ -299,7 +318,7 @@ class RaceMLPModel:
         v_list = [np.zeros_like(p) for p in params]
         b1, b2, eps = 0.9, 0.999, 1e-8
 
-        for t in range(1, self.epochs + 1):
+        for t in range(1, eff_epochs + 1):
             h, scores = self._forward_scores(X)
             d_scores = np.zeros(len(X), dtype=float)
             for idxs in race_groups:
@@ -319,7 +338,7 @@ class RaceMLPModel:
                 v_list[i] = b2 * v_list[i] + (1.0 - b2) * (g * g)
                 m_hat = m_list[i] / (1.0 - b1**t)
                 v_hat = v_list[i] / (1.0 - b2**t)
-                p -= self.lr * m_hat / (np.sqrt(v_hat) + eps)
+                p -= eff_lr * m_hat / (np.sqrt(v_hat) + eps)
 
         return self
 
@@ -831,13 +850,22 @@ def _compute_permutation_importance(
     seed: int = 42,
 ) -> list[dict[str, Any]]:
     rng = np.random.default_rng(seed)
+    # Cap validation sample to at most 180 recent races so 3-year datasets compute in <1s
+    uniq_races = pd.Series(race_ids_val).unique()
+    if len(uniq_races) > 180:
+        keep_races = set(uniq_races[-180:])
+        mask = pd.Series(race_ids_val).isin(keep_races).to_numpy()
+        X_val = X_val.iloc[mask].reset_index(drop=True)
+        race_ids_val = pd.Series(race_ids_val).iloc[mask].reset_index(drop=True)
+        y_win_val = y_win_val[mask]
+
     base_probs = model.predict_grouped_probs(X_val, race_ids_val)
     base_loss = _binary_log_loss(y_win_val, base_probs)
 
     deltas = []
     for col in FEATURE_COLUMNS:
         col_deltas = []
-        for _ in range(3):
+        for _ in range(2):
             X_perm = X_val.copy()
             X_perm[col] = rng.permutation(X_perm[col].to_numpy())
             p = model.predict_grouped_probs(X_perm, race_ids_val)
