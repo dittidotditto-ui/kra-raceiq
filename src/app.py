@@ -51,6 +51,7 @@ _state: dict[str, Any] = {
     "live_races": [],
     "active_race_mode": "demo",  # "live" or "demo"
     "syncing": False,
+    "last_sync_error": "",
     "using_cached_races": False,
     "auto_sync_task": None,
 }
@@ -177,24 +178,23 @@ async def _bootstrap_cloud_sync() -> None:
             except Exception:
                 continue
 
-        # Step 2: Progressive historical sync & retrain on real data
-        # Stage A: Fast initial 90-day sync (~75 calls, ~450-500 races) so real model is live quickly
-        # Stage B: Background backfill up to SYNC_STARTUP_DAYS (default 270 days ~ 1,500+ races, max 1095)
+        # Step 2: Quota-safe initial historical sync & retrain on real data
+        # Default 60 days (~55 API calls, ~300+ races) so Render redeploys never burn the 1,000/day free quota.
+        # Users can pull 1-3 years via the UI Sync buttons (or set SYNC_STARTUP_DAYS env var).
         stats = get_history_stats()
         today = today_kst()
-        target_days = min(max(int(os.getenv("SYNC_STARTUP_DAYS", "270")), 45), 1095)
+        target_days = min(max(int(os.getenv("SYNC_STARTUP_DAYS", "60")), 30), 1095)
+        _state["last_sync_error"] = ""
         if stats["total_races"] < 10:
-            s1 = (today - timedelta(days=90)).strftime("%Y%m%d")
+            s1 = (today - timedelta(days=target_days)).strftime("%Y%m%d")
             e1 = today.strftime("%Y%m%d")
-            await _run_sync_and_retrain(key, s1, e1, [1, 2, 3], note="startup_stage1_90d", max_calls=90)
-            if target_days > 90:
-                s2 = (today - timedelta(days=target_days)).strftime("%Y%m%d")
-                await _run_sync_and_retrain(key, s2, e1, [1, 2, 3], note=f"startup_stage2_{target_days}d", max_calls=200)
+            await _run_sync_and_retrain(key, s1, e1, [1, 2, 3], note=f"startup_{target_days}d", max_calls=90)
         else:
             s1 = (today - timedelta(days=7)).strftime("%Y%m%d")
             e1 = today.strftime("%Y%m%d")
             await _run_sync_and_retrain(key, s1, e1, [1, 2, 3], note="startup_auto_sync", max_calls=40)
-    except Exception:
+    except Exception as exc:
+        _state["last_sync_error"] = str(exc)
         return
     finally:
         _state["syncing"] = False
@@ -329,6 +329,7 @@ def get_status() -> dict[str, Any]:
         "auto_sync_enabled": bool(cfg.get("auto_sync_enabled", False)),
         "active_race_mode": _state["active_race_mode"],
         "syncing": bool(_state["syncing"]),
+        "last_sync_error": _state.get("last_sync_error", ""),
         "using_cached_races": bool(_state["using_cached_races"]),
         "live_races_count": len(_state["live_races"]),
         "upcoming_kra_dates": get_upcoming_kra_dates(days_ahead=14),

@@ -488,14 +488,22 @@ function renderStatus(statusData) {
   }
 
   if (!isReal) {
+    const errNote = statusData.last_sync_error
+      ? `<div class="kpi-sub" style="color:#fca5a5;margin-top:6px">${currentLang === "ko" ? "동기화 오류:" : "Last sync error:"} ${statusData.last_sync_error}</div>`
+      : "";
     const waitHtml = `
       <div class="kpi-card" style="grid-column: 1 / -1; border-color: rgba(245, 158, 11, 0.4);">
         <div class="kpi-label">${currentLang === "ko" ? "실제 KRA 데이터 검증 대기 중" : "Real KRA Validation Pending"}</div>
         <div class="kpi-value" style="font-size:16px;color:#fbbf24">
-          ${currentLang === "ko"
-            ? "데모(가상) 정확도는 표시하지 않습니다. 실제 KRA 과거 경주 동기화가 완료되면 실제 검증 정확도만 표시됩니다."
-            : "Demo accuracy is hidden. Real out-of-sample KRA accuracy will appear automatically once real KRA history syncs."}
+          ${statusData.syncing
+            ? (currentLang === "ko"
+                ? "실제 KRA 과거 경주 동기화 중입니다. 완료되면 실제 검증 정확도만 표시됩니다."
+                : "Syncing real KRA history... Real out-of-sample accuracy will appear automatically.")
+            : (currentLang === "ko"
+                ? "데모 정확도는 표시하지 않습니다. '실제 KRA 데이터 동기화' 탭에서 과거 경주를 동기화해 주세요. (data.go.kr 일일 한도 초과 시 자정 00:00 KST 초기화)"
+                : "Demo accuracy is hidden. Sync real KRA history in Tab 2 to see real validation metrics. (data.go.kr daily quota resets at 00:00 KST)")}
         </div>
+        ${errNote}
       </div>`;
     document.getElementById("diag-kpis").innerHTML = waitHtml;
     document.getElementById("fi-chart").innerHTML = `<div class="muted">${currentLang === "ko" ? "실제 KRA 데이터 동기화 완료 후 표시됩니다." : "Available after real KRA sync completes."}</div>`;
@@ -508,7 +516,10 @@ function renderStatus(statusData) {
     const bfEmpty = document.getElementById("by-field-tbody");
     if (bfEmpty) bfEmpty.innerHTML = `<tr><td colspan="5" class="muted">-</td></tr>`;
     document.getElementById("training-summary").innerHTML = `
-      <div class="summary-item"><div class="kpi-label">${t("sum_source")}</div><strong>${currentLang === "ko" ? "실제 KRA 데이터 동기화 중..." : "Syncing Real KRA Data..."}</strong></div>`;
+      <div class="summary-item"><div class="kpi-label">${t("sum_source")}</div><strong>${statusData.syncing ? (currentLang === "ko" ? "실제 KRA 데이터 동기화 중..." : "Syncing Real KRA Data...") : (currentLang === "ko" ? "동기화 필요 (Tab 2)" : "Not synced yet (see Tab 2)")}</strong></div>`;
+    if (statusData.last_sync_error) {
+      showMsg("sync-msg", statusData.last_sync_error, false);
+    }
     return;
   }
 
