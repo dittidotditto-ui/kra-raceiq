@@ -222,25 +222,27 @@ class HistoricalStatsTracker:
             return name
         return str(row.get("hr_no") or "").strip()
 
-    def infer_running_style(self, row: dict[str, Any]) -> str:
-        # If What-If or racecard provides explicit 1C-4C corners, derive style directly from them
-        c_early = next(
-            (
-                int(row.get(k))
-                for k in ("ord1c", "ord2c", "ord3c", "ord4c")
-                if row.get(k) is not None and not pd.isna(row.get(k)) and int(row.get(k)) > 0
-            ),
-            0,
-        )
-        if c_early > 0:
-            if c_early <= 3:
-                return "선행"
-            if c_early <= 6:
-                return "선입"
-            return "추입"
-        explicit = str(row.get("running_style") or "").strip()
-        if explicit in ("선행", "선입", "추입"):
-            return explicit
+    def infer_running_style(self, row: dict[str, Any], is_training: bool = False) -> str:
+        # During training/validation, NEVER peek at the current race's own 1C-4C corners (target leakage!).
+        # Only use explicit 1C-4C inputs during live prediction / What-If simulation.
+        if not is_training:
+            c_early = next(
+                (
+                    int(row.get(k))
+                    for k in ("ord1c", "ord2c", "ord3c", "ord4c")
+                    if row.get(k) is not None and not pd.isna(row.get(k)) and int(row.get(k)) > 0
+                ),
+                0,
+            )
+            if c_early > 0:
+                if c_early <= 3:
+                    return "선행"
+                if c_early <= 6:
+                    return "선입"
+                return "추입"
+            explicit = str(row.get("running_style") or "").strip()
+            if explicit in ("선행", "선입", "추입"):
+                return explicit
         hr_key = self._horse_key(row)
         h_hist = self.horse.get(hr_key, [])
         if h_hist:
@@ -336,7 +338,7 @@ class HistoricalStatsTracker:
             "recent_finishes": recent_finishes,
         }
 
-    def get_entity_features(self, row: dict[str, Any]) -> dict[str, float]:
+    def get_entity_features(self, row: dict[str, Any], is_training: bool = False) -> dict[str, float]:
         hr_key = self._horse_key(row)
         sire_key = str(row.get("sire_name") or "").strip() or self.horse_sire.get(hr_key, "")
         jk_key = str(row.get("jk_name") or "")
@@ -435,27 +437,34 @@ class HistoricalStatsTracker:
         )
 
         # Merge KRA's official lifetime & 1-year career record (rc_cnt_t / ord1_cnt_t)
-        # with our local 90-day SQLite history so 0-for-20 horses are never over-rated!
-        api_starts = int(row.get("rc_cnt_t") or 0) if not pd.isna(row.get("rc_cnt_t", 0)) else 0
-        api_wins = int(row.get("ord1_cnt_t") or 0) if not pd.isna(row.get("ord1_cnt_t", 0)) else 0
-        api_ord2 = int(row.get("ord2_cnt_t") or 0) if not pd.isna(row.get("ord2_cnt_t", 0)) else 0
-        api_ord3 = int(row.get("ord3_cnt_t") or 0) if not pd.isna(row.get("ord3_cnt_t", 0)) else 0
-        api_top3 = api_wins + api_ord2 + api_ord3
-        api_starts_y = int(row.get("rc_cnt_y") or 0) if not pd.isna(row.get("rc_cnt_y", 0)) else 0
-        api_wins_y = int(row.get("ord1_cnt_y") or 0) if not pd.isna(row.get("ord1_cnt_y", 0)) else 0
+        # ONLY during live pre-race inference (entrySheet_2).
+        # During historical training/validation (getracedetailresult), rc_cnt_t / ord1_cnt_t
+        # already include post-race/current wins, which would cause target leakage!
+        if not is_training:
+            api_starts = int(row.get("rc_cnt_t") or 0) if not pd.isna(row.get("rc_cnt_t", 0)) else 0
+            api_wins = int(row.get("ord1_cnt_t") or 0) if not pd.isna(row.get("ord1_cnt_t", 0)) else 0
+            api_ord2 = int(row.get("ord2_cnt_t") or 0) if not pd.isna(row.get("ord2_cnt_t", 0)) else 0
+            api_ord3 = int(row.get("ord3_cnt_t") or 0) if not pd.isna(row.get("ord3_cnt_t", 0)) else 0
+            api_top3 = api_wins + api_ord2 + api_ord3
+            api_starts_y = int(row.get("rc_cnt_y") or 0) if not pd.isna(row.get("rc_cnt_y", 0)) else 0
+            api_wins_y = int(row.get("ord1_cnt_y") or 0) if not pd.isna(row.get("ord1_cnt_y", 0)) else 0
+        else:
+            api_starts = api_wins = api_ord2 = api_ord3 = api_top3 = api_starts_y = api_wins_y = 0
 
         eff_starts = max(n_h, api_starts)
-        if api_starts > n_h and api_starts > 0:
+        if not is_training and api_starts > n_h and api_starts > 0:
             hr_win_rate = _smoothed_rate(api_wins, api_starts, 0.08, 4.0)
             hr_top3_rate = _smoothed_rate(api_top3, api_starts, 0.25, 4.0)
             eff_wins = api_wins
         else:
             eff_wins = sum(1 for r in h_hist if r[1] == 1)
 
-        if api_starts_y > 0:
+        if not is_training and api_starts_y > 0:
             hr_1yr_win_rate = _smoothed_rate(api_wins_y, api_starts_y, 0.08, 3.0)
         else:
-            hr_1yr_win_rate = hr_win_rate
+            # Strictly chronological 1-year win rate from tracker history only
+            h_1yr = [r[1] for r in h_hist if 0 <= (rc_dt - r[0]).days <= 365]
+            hr_1yr_win_rate = _smoothed_rate(sum(1 for o in h_1yr if o == 1), len(h_1yr), hr_win_rate, 3.0)
 
         # Jockey change & upgrade delta (기수 교체 및 승률 상승폭)
         prev_jk = self.horse_last_jockey.get(hr_key, "")
@@ -594,10 +603,13 @@ class HistoricalStatsTracker:
 def build_race_feature_rows(
     race_entries: list[dict[str, Any]],
     tracker: HistoricalStatsTracker,
+    is_training: bool = False,
 ) -> tuple[pd.DataFrame, list[str], dict[str, Any]]:
     """
     Compute full feature matrix for a single race.
     Returns (X_df, resolved_styles_per_runner, pace_summary).
+    When is_training=True, strictly excludes current-race corner positions and
+    post-race API career totals to guarantee zero target leakage.
     """
     n = len(race_entries)
     if n == 0:
@@ -605,7 +617,7 @@ def build_race_feature_rows(
 
     ratings = np.array([float(r.get("rating") or 50.0) for r in race_entries], dtype=float)
     wg_budams = np.array([float(r.get("wg_budam") or 54.0) for r in race_entries], dtype=float)
-    ent_feats_list = [tracker.get_entity_features(r) for r in race_entries]
+    ent_feats_list = [tracker.get_entity_features(r, is_training=is_training) for r in race_entries]
 
     # Training / Fitness index: use explicit training_score when provided (>0),
     # otherwise compute a real composite fitness score (40–95) from form trend,
@@ -640,7 +652,7 @@ def build_race_feature_rows(
     rating_ranks = pd.Series(ratings).rank(ascending=False, method="min").to_numpy()
 
     # Running styles & race pace scenario (전개 분석)
-    styles = [tracker.infer_running_style(r) for r in race_entries]
+    styles = [tracker.infer_running_style(r, is_training=is_training) for r in race_entries]
     n_front = sum(1 for s in styles if s == "선행")
     n_stalker = sum(1 for s in styles if s == "선입")
     n_closer = sum(1 for s in styles if s == "추입")
@@ -743,17 +755,25 @@ def build_race_feature_rows(
 
         ent_clean = {k: v for k, v in ent_feats.items() if not k.startswith("_")}
 
-        # Process 1C-4C corner features (explicit What-If inputs override historical averages;
-        # missing 1C/2C on sprints are forward/backfilled with closest valid corner)
+        # Process 1C-4C corner features:
+        # - During training/validation (is_training=True), use ONLY historical prior-race corners
+        #   so we NEVER peek at the current race's own 4th-corner position!
+        # - During live prediction / What-If (is_training=False), explicit inputs override history.
         def _opt_pos(val: Any) -> float | None:
             if val is not None and not pd.isna(val) and float(val) > 0:
                 return float(val)
             return None
 
-        c1_raw = _opt_pos(r.get("ord1c")) or ent_feats.get("_hist_c1")
-        c2_raw = _opt_pos(r.get("ord2c")) or ent_feats.get("_hist_c2")
-        c3_raw = _opt_pos(r.get("ord3c")) or ent_feats.get("_hist_c3")
-        c4_raw = _opt_pos(r.get("ord4c")) or ent_feats.get("_hist_c4")
+        if is_training:
+            c1_raw = ent_feats.get("_hist_c1")
+            c2_raw = ent_feats.get("_hist_c2")
+            c3_raw = ent_feats.get("_hist_c3")
+            c4_raw = ent_feats.get("_hist_c4")
+        else:
+            c1_raw = _opt_pos(r.get("ord1c")) or ent_feats.get("_hist_c1")
+            c2_raw = _opt_pos(r.get("ord2c")) or ent_feats.get("_hist_c2")
+            c3_raw = _opt_pos(r.get("ord3c")) or ent_feats.get("_hist_c3")
+            c4_raw = _opt_pos(r.get("ord4c")) or ent_feats.get("_hist_c4")
 
         c1_p = c1_raw or c2_raw or c3_raw or c4_raw
         c2_p = c2_raw or c1_raw or c3_raw or c4_raw
@@ -840,7 +860,7 @@ def build_training_dataset(
 
     for race_id, group in df.groupby("race_id", sort=False):
         race_entries = group.to_dict(orient="records")
-        feats, _, _ = build_race_feature_rows(race_entries, tracker)
+        feats, _, _ = build_race_feature_rows(race_entries, tracker, is_training=True)
         feature_frames.append(feats)
         for r in race_entries:
             meta_rows.append(
