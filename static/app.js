@@ -431,10 +431,17 @@ function renderStatus(statusData) {
     isReal || isLiveRaces || statusData.syncing
   );
 
-  document.getElementById("model-status-pill").textContent =
-    currentLang === "ko"
-      ? `OOF검증(${m.val_races}R): 단승 ${m.top1_win_accuracy}% | 연승 ${m.top1_place_accuracy}%`
-      : `OOF Val (${m.val_races}R): Win ${m.top1_win_accuracy}% | Place ${m.top1_place_accuracy}%`;
+  if (isReal) {
+    document.getElementById("model-status-pill").textContent =
+      currentLang === "ko"
+        ? `실제 KRA 검증(${m.val_races}R): 단승 ${m.top1_win_accuracy}% | 연승 ${m.top1_place_accuracy}%`
+        : `Real KRA OOF (${m.val_races}R): Win ${m.top1_win_accuracy}% | Place ${m.top1_place_accuracy}%`;
+  } else {
+    document.getElementById("model-status-pill").textContent =
+      currentLang === "ko"
+        ? "실제 KRA 데이터 동기화 대기 중 (데모 수치 미표시)"
+        : "Awaiting Real KRA Sync (Demo Metrics Hidden)";
+  }
 
   const keyBadge = document.getElementById("key-saved-badge");
   if (keyBadge) {
@@ -478,6 +485,31 @@ function renderStatus(statusData) {
       document.getElementById("sched-date").value = firstDate;
     }
     document.getElementById("kra-date").value = firstDate;
+  }
+
+  if (!isReal) {
+    const waitHtml = `
+      <div class="kpi-card" style="grid-column: 1 / -1; border-color: rgba(245, 158, 11, 0.4);">
+        <div class="kpi-label">${currentLang === "ko" ? "실제 KRA 데이터 검증 대기 중" : "Real KRA Validation Pending"}</div>
+        <div class="kpi-value" style="font-size:16px;color:#fbbf24">
+          ${currentLang === "ko"
+            ? "데모(가상) 정확도는 표시하지 않습니다. 실제 KRA 과거 경주 동기화가 완료되면 실제 검증 정확도만 표시됩니다."
+            : "Demo accuracy is hidden. Real out-of-sample KRA accuracy will appear automatically once real KRA history syncs."}
+        </div>
+      </div>`;
+    document.getElementById("diag-kpis").innerHTML = waitHtml;
+    document.getElementById("fi-chart").innerHTML = `<div class="muted">${currentLang === "ko" ? "실제 KRA 데이터 동기화 완료 후 표시됩니다." : "Available after real KRA sync completes."}</div>`;
+    const btBodyEmpty = document.getElementById("by-track-tbody");
+    if (btBodyEmpty) btBodyEmpty.innerHTML = `<tr><td colspan="7" class="muted">-</td></tr>`;
+    const roiGridEmpty = document.getElementById("staking-roi-grid");
+    if (roiGridEmpty) roiGridEmpty.innerHTML = "";
+    const bdEmpty = document.getElementById("by-dist-tbody");
+    if (bdEmpty) bdEmpty.innerHTML = `<tr><td colspan="5" class="muted">-</td></tr>`;
+    const bfEmpty = document.getElementById("by-field-tbody");
+    if (bfEmpty) bfEmpty.innerHTML = `<tr><td colspan="5" class="muted">-</td></tr>`;
+    document.getElementById("training-summary").innerHTML = `
+      <div class="summary-item"><div class="kpi-label">${t("sum_source")}</div><strong>${currentLang === "ko" ? "실제 KRA 데이터 동기화 중..." : "Syncing Real KRA Data..."}</strong></div>`;
+    return;
   }
 
   document.getElementById("diag-kpis").innerHTML = `
@@ -668,6 +700,15 @@ function populateRaceSelect(autoLoad = true) {
     }
   } else if (autoLoad && filtered.length > 0) {
     loadRacePrediction(filtered[0].race_id);
+  } else if (filtered.length === 0) {
+    const banner = document.getElementById("race-banner");
+    if (banner) {
+      banner.innerHTML = `
+        <div>
+          <div class="race-title">${currentLang === "ko" ? "실제 KRA 출주표 및 과거 성적 동기화 중..." : "Syncing Real KRA Racecards & History..."}</div>
+          <div class="muted">${currentLang === "ko" ? "데모 데이터를 표시하지 않습니다. 동기화가 완료되면 실제 경주가 자동으로 표시됩니다." : "Demo data is disabled. Real KRA races will appear automatically once sync completes."}</div>
+        </div>`;
+    }
   }
 }
 

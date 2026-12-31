@@ -315,10 +315,13 @@ def get_status() -> dict[str, Any]:
     bundle = _get_bundle()
     cfg = load_config()
     saved_key = get_saved_api_key()
+    is_real_model = bundle.training_summary.get("data_source") == "real"
     return {
         "status": "ready",
         "tracks": list(TRACKS.values()),
         "metrics": bundle.metrics,
+        "real_metrics_ready": is_real_model,
+        "real_data_only": bool(saved_key),
         "feature_importances": bundle.feature_importances,
         "training_summary": bundle.training_summary,
         "history_stats": get_history_stats(),
@@ -487,10 +490,14 @@ async def load_real_schedule(req: KRAScheduleRequest) -> dict[str, Any]:
 @app.get("/api/races")
 def list_races(meet: int | None = None, mode: str | None = None) -> dict[str, Any]:
     _get_bundle()
+    has_key = bool(get_saved_api_key())
     use_mode = mode or _state["active_race_mode"]
-    if use_mode == "live" and _state["live_races"]:
+    if _state["live_races"] and (use_mode == "live" or has_key):
         races = _state["live_races"]
         actual_mode = "live"
+    elif has_key:
+        # Real API key is configured: never fall back to fake demo races while syncing
+        return {"mode": "syncing" if _state["syncing"] else "live_empty", "races": []}
     else:
         races = _state["demo_races"]
         actual_mode = "demo"
