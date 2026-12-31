@@ -1435,6 +1435,27 @@ def predict_race(bundle: ModelBundle, race_data: dict[str, Any]) -> dict[str, An
     ev_threshold = round(1.10 + 0.15 * missing_rate, 2)
     confidence_level = "high" if completeness_pct >= 65 else ("medium" if completeness_pct >= 35 else "low")
 
+    # Pre-compute projected 1C-4C fallback positions for races where KRA API omitted corner splits
+    n_run = len(entries)
+    style_early_rank = {"선행": 0.0, "선입": 1.0, "신마": 1.5, "추입": 2.2}
+    early_order = sorted(
+        range(n_run),
+        key=lambda i: (
+            style_early_rank.get(resolved_styles[i], 1.5),
+            float(X_race.iloc[i]["chul_no"]) * 0.15,
+            float(X_race.iloc[i]["hr_recent3_avg_ord"]) * 0.2,
+        ),
+    )
+    late_order = sorted(
+        range(n_run),
+        key=lambda i: (
+            -float(win_probs[i]),
+            float(X_race.iloc[i]["hr_recent3_avg_ord"]),
+        ),
+    )
+    early_pos_map = {idx_i: pos for pos, idx_i in enumerate(early_order, start=1)}
+    late_pos_map = {idx_i: pos for pos, idx_i in enumerate(late_order, start=1)}
+
     predictions: list[dict[str, Any]] = []
     for idx, entry in enumerate(entries):
         wp = float(win_probs[idx])
@@ -1465,6 +1486,41 @@ def predict_race(bundle: ModelBundle, race_data: dict[str, Any]) -> dict[str, An
         final_time_str = _format_race_time(sec["best_dist_time"] or sec["last_final_time"])
         display_fitness_list = pace_summary.get("display_fitness") or []
         disp_fit = display_fitness_list[idx] if idx < len(display_fitness_list) else 70.0
+
+        # Resolve 1C-4C corners: 1) Explicit What-If input, 2) Historical API corners, 3) Projected pace corners
+        def _clean_c(v: Any) -> int | None:
+            if v is not None and not pd.isna(v) and int(float(v)) > 0:
+                return int(float(v))
+            return None
+
+        e_c1, e_c2, e_c3, e_c4 = (
+            _clean_c(entry.get("ord1c")),
+            _clean_c(entry.get("ord2c")),
+            _clean_c(entry.get("ord3c")),
+            _clean_c(entry.get("ord4c")),
+        )
+        if any(x is not None for x in (e_c1, e_c2, e_c3, e_c4)):
+            res_c1, res_c2, res_c3, res_c4 = e_c1, e_c2, e_c3, e_c4
+            corners_str = f"{res_c1 or '-'}-{res_c2 or '-'}-{res_c3 or '-'}-{res_c4 or '-'}"
+            corners_est = False
+        elif sec["last_corners"]:
+            parts = sec["last_corners"].split("-")
+            res_c1 = int(parts[0]) if len(parts) > 0 and parts[0].isdigit() else None
+            res_c2 = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
+            res_c3 = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else None
+            res_c4 = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else None
+            corners_str = sec["last_corners"]
+            corners_est = False
+        else:
+            ep = early_pos_map[idx]
+            lp = late_pos_map[idx]
+            res_c1 = ep
+            res_c2 = max(1, min(n_run, int(round(ep * 0.8 + lp * 0.2))))
+            res_c3 = max(1, min(n_run, int(round(ep * 0.5 + lp * 0.5))))
+            res_c4 = max(1, min(n_run, int(round(ep * 0.25 + lp * 0.75))))
+            corners_str = f"{res_c1}-{res_c2}-{res_c3}-{res_c4}"
+            corners_est = True
+
         predictions.append(
             {
                 "chul_no": int(entry.get("chul_no") or (idx + 1)),
@@ -1477,7 +1533,12 @@ def predict_race(bundle: ModelBundle, race_data: dict[str, Any]) -> dict[str, An
                 "avg_s1f": sec["avg_s1f"],
                 "avg_g3f": sec["avg_g3f"],
                 "avg_g1f": sec["avg_g1f"],
-                "last_corners": sec["last_corners"],
+                "ord1c": res_c1,
+                "ord2c": res_c2,
+                "ord3c": res_c3,
+                "ord4c": res_c4,
+                "last_corners": corners_str,
+                "corners_estimated": corners_est,
                 "final_time": final_time_str,
                 "avg_speed_mps": sec["avg_speed_mps"],
                 "recent_finishes": sec.get("recent_finishes"),

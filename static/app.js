@@ -698,6 +698,10 @@ function renderPrediction(data) {
       hr_name: p.hr_name,
       sire_name: p.sire_name === "-" ? "" : p.sire_name,
       running_style: p.running_style,
+      ord1c: p.ord1c ?? null,
+      ord2c: p.ord2c ?? null,
+      ord3c: p.ord3c ?? null,
+      ord4c: p.ord4c ?? null,
       last_corners: p.last_corners || "",
       training_score: p.training_score,
       age: p.age,
@@ -835,7 +839,10 @@ function renderPrediction(data) {
       }
       const timeLabel = currentLang === "ko" ? "기록" : "Time";
       const secParts2 = [];
-      if (p.last_corners) secParts2.push(`1C-4C: ${p.last_corners}`);
+      if (p.last_corners) {
+        const cTag = p.corners_estimated ? (currentLang === "ko" ? " (전개예상)" : " (proj.)") : "";
+        secParts2.push(`1C-4C: ${p.last_corners}${cTag}`);
+      }
       if (p.final_time) secParts2.push(`${timeLabel} ${p.final_time}`);
       if (p.recent_finishes && secParts.length) {
         secParts2.push(currentLang === "ko" ? `최근 ${p.recent_finishes}` : `Last ${p.recent_finishes}`);
