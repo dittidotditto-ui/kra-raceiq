@@ -303,8 +303,10 @@ def _normalize_entry(it: dict[str, Any], clean_date: str, meet: int, default_rc_
         m = re.search(r"\(([+\-]?\d+)\)", str(wg_hr_raw))
         if m:
             wg_diff = int(m.group(1))
-    win_odds = _safe_float(_get("winOdds", "win_odds"), 0.0)
-    ord_raw = _get("plc", "ord", "rk", "rcOrd", "ordNo", "finishOrd", "rkNo")
+    win_odds = _safe_float(_get("winOdds", "win_odds", "win"), 0.0)
+    # IMPORTANT: NEVER use `plc` as finish rank! In KRA getracedetailresult, `plc` is Place Odds (연승 배당, e.g. 1.4).
+    # Real finish rank is `ord` (API4_3) or `stOrd` (getracedetailresult), cross-verified against `rcTime` below.
+    ord_raw = _get("ord", "stOrd", "rk", "rcOrd", "ordNo", "finishOrd", "rkNo")
     ord_int = _safe_int(ord_raw, 0)
     # Fallback: if `rank` is a pure small integer (1..20) and `ord` wasn't found, treat it as finish rank
     if ord_int <= 0:
@@ -703,7 +705,35 @@ class KRAOpenAPIClient:
                 _normalize_entry(it, clean_date, meet, 1, idx)
                 for idx, it in enumerate(items, start=1)
             ]
-            return [e for e in entries if e["ord"] is not None and e["ord"] > 0]
+            # Cross-verify finish order per race using rc_time so we NEVER misread start order or odds as finish rank
+            by_race: dict[str, list[dict[str, Any]]] = {}
+            for e in entries:
+                by_race.setdefault(e["race_id"], []).append(e)
+            verified: list[dict[str, Any]] = []
+            for race_group in by_race.values():
+                timed = [e for e in race_group if e.get("rc_time") and float(e["rc_time"]) > 15.0]
+                if len(timed) >= 3:
+                    timed_sorted = sorted(timed, key=lambda x: float(x["rc_time"]))
+                    fastest = timed_sorted[0]
+                    ones = [e for e in race_group if e.get("ord") == 1]
+                    # If fastest runner isn't ord==1 or multiple non-tied runners have ord==1, derive exact ord from rc_time
+                    if fastest.get("ord") != 1 or len(ones) != 1:
+                        prev_t = None
+                        cur_rank = 0
+                        for pos_i, e in enumerate(timed_sorted, start=1):
+                            t_val = float(e["rc_time"])
+                            if prev_t is None or t_val > prev_t + 1e-6:
+                                cur_rank = pos_i
+                                prev_t = t_val
+                            e["ord"] = cur_rank
+                        # Untimed / DNF runners go after timed finishers
+                        next_r = len(timed_sorted) + 1
+                        for e in race_group:
+                            if e not in timed_sorted:
+                                e["ord"] = next_r
+                                next_r += 1
+                verified.extend([e for e in race_group if e.get("ord") is not None and int(e["ord"]) > 0])
+            return verified
 
         if client is not None:
             return await _run(client)

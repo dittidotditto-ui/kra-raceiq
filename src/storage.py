@@ -188,6 +188,15 @@ def init_db() -> None:
             """
         )
         conn.commit()
+        # One-time integrity check: if old rows had `plc` (place odds) saved as `ord` (multiple ord=1 winners per race),
+        # purge those corrupted rows so clean stOrd/rcTime + real win odds rows sync freshly.
+        bad_races = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM (SELECT race_id FROM race_results WHERE ord = 1 GROUP BY race_id HAVING COUNT(*) >= 2)"
+        ).fetchone()["cnt"]
+        if bad_races and int(bad_races) >= 3:
+            conn.execute("DELETE FROM race_results")
+            conn.execute("DELETE FROM prediction_logs")
+            conn.commit()
 
 
 def upsert_race_results(rows: list[dict[str, Any]]) -> dict[str, int]:

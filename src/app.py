@@ -99,11 +99,15 @@ async def _run_sync_and_retrain(
     else:
         bundle = _get_bundle()
 
-    # Also attempt to refresh the next upcoming real KRA race day automatically
+    # Also attempt to refresh the next upcoming (not-yet-finished) real KRA race day automatically
     loaded_upcoming = 0
     if retrain:
+        finished_dates = {d for d, _ in get_synced_date_meets()}
         upcoming_dates = get_upcoming_kra_dates(days_ahead=10)
-        for d_info in upcoming_dates[:3]:
+        ordered_dates = [d for d in upcoming_dates if d["rc_date"] not in finished_dates] + [
+            d for d in upcoming_dates if d["rc_date"] in finished_dates
+        ]
+        for d_info in ordered_dates[:4]:
             try:
                 sched = await client.fetch_day_schedule(rc_date=d_info["rc_date"], meet=None)
                 if sched:
@@ -167,8 +171,13 @@ async def _bootstrap_cloud_sync() -> None:
         if not key:
             return
         client = KRAOpenAPIClient(service_key=key)
-        # Step 1: Load real upcoming race day immediately (<1-2s)
-        for d_info in get_upcoming_kra_dates(days_ahead=10)[:3]:
+        # Step 1: Load next un-finished real upcoming race day immediately (<1-2s)
+        finished_dates = {d for d, _ in get_synced_date_meets()}
+        upcoming_dates = get_upcoming_kra_dates(days_ahead=10)
+        ordered_dates = [d for d in upcoming_dates if d["rc_date"] not in finished_dates] + [
+            d for d in upcoming_dates if d["rc_date"] in finished_dates
+        ]
+        for d_info in ordered_dates[:4]:
             try:
                 sched = await client.fetch_day_schedule(rc_date=d_info["rc_date"], meet=None)
                 if sched:
