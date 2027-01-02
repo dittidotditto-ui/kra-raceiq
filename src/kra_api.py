@@ -378,6 +378,15 @@ def _normalize_entry(it: dict[str, Any], clean_date: str, meet: int, default_rc_
     rc_dist = _safe_int(_get("rcDist", "rc_dist"), 1200)
     dist_cat_ko, dist_cat_en = get_distance_category(rc_dist)
 
+    hr_name_str = str(_get("hrName", "hr_name") or f"Horse #{chul_no}").strip()
+    jk_name_str = str(_get("jkName", "jk_name") or "미정").strip()
+    chul_yn_str = str(_get("chulYn", "chul_yn") or "").strip().upper()
+    is_scratched = (
+        chul_yn_str in ("N", "0", "F", "FALSE", "취소", "제외")
+        or any(k in hr_name_str for k in ("취소", "제외"))
+        or any(k in jk_name_str for k in ("취소", "제외"))
+    )
+
     return {
         "race_id": f"{clean_date}_{meet}_{rc_no:02d}",
         "rc_date": clean_date,
@@ -394,9 +403,10 @@ def _normalize_entry(it: dict[str, Any], clean_date: str, meet: int, default_rc_
         "moisture_pct": moisture_pct,
         "_has_official_weather": has_official_weather,
         "_has_official_moisture": has_official_moisture,
+        "_scratched": is_scratched,
         "chul_no": chul_no,
         "hr_no": str(_get("hrNo", "hr_no") or f"KRA{meet}_{chul_no}").strip(),
-        "hr_name": str(_get("hrName", "hr_name") or f"Horse #{chul_no}").strip(),
+        "hr_name": hr_name_str,
         "sire_name": sire_name,
         "running_style": running_style,
         "ord1c": ord1c_real if ord1c_real > 0 else None,
@@ -413,7 +423,7 @@ def _normalize_entry(it: dict[str, Any], clean_date: str, meet: int, default_rc_
         "wg_budam": wg_budam,
         "wg_hr": wg_hr,
         "wg_diff": wg_diff,
-        "jk_name": str(_get("jkName", "jk_name") or "미정").strip(),
+        "jk_name": jk_name_str,
         "tr_name": str(_get("trName", "tr_name") or "미정").strip(),
         "rc_cnt_t": _safe_int(_get("rcCntT", "rc_cnt_t"), 0),
         "ord1_cnt_t": _safe_int(_get("ord1CntT", "ord1_cnt_t"), 0),
@@ -596,8 +606,10 @@ class KRAOpenAPIClient:
             )
 
         entries = [
-            _normalize_entry(it, clean_date, meet, rc_no, idx)
+            e
             for idx, it in enumerate(items, start=1)
+            for e in [_normalize_entry(it, clean_date, meet, rc_no, idx)]
+            if not e.get("_scratched")
         ]
         if entries and not entries[0].get("_has_official_moisture"):
             live_w = await fetch_track_live_weather(meet)
@@ -646,8 +658,10 @@ class KRAOpenAPIClient:
                 if not items:
                     continue
                 entries = [
-                    _normalize_entry(it, clean_date, m, 1, idx)
+                    e
                     for idx, it in enumerate(items, start=1)
+                    for e in [_normalize_entry(it, clean_date, m, 1, idx)]
+                    if not e.get("_scratched")
                 ]
                 if entries and not entries[0].get("_has_official_moisture"):
                     live_w = await fetch_track_live_weather(m, client=client)
@@ -702,8 +716,10 @@ class KRAOpenAPIClient:
             if not items:
                 return []
             entries = [
-                _normalize_entry(it, clean_date, meet, 1, idx)
+                e
                 for idx, it in enumerate(items, start=1)
+                for e in [_normalize_entry(it, clean_date, meet, 1, idx)]
+                if not e.get("_scratched")
             ]
             # Cross-verify finish order per race using rc_time so we NEVER misread start order or odds as finish rank
             by_race: dict[str, list[dict[str, Any]]] = {}

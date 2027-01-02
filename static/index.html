@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>KRA RaceIQ — Korean Horse Racing Prediction System</title>
-  <link rel="stylesheet" href="/static/styles.css?v=29" />
+  <link rel="stylesheet" href="/static/styles.css?v=30" />
 </head>
 <body>
   <div class="app-shell">
@@ -361,6 +361,11 @@
     <section id="tab-diagnostics" class="tab-panel">
       <div class="kpi-grid" id="diag-kpis"></div>
       <div class="card">
+        <h2 data-i18n="diag_audit_title">🛡️ Anti-Leakage &amp; Overfitting Audit (Strict 3-Way Time Split)</h2>
+        <p class="muted" data-i18n="diag_audit_desc">65% Train / 15% Calibration / 20% Untouched Holdout. Primary accuracy uses Pre-Race Features Only (no closing odds) with strict point-in-time (dt &lt; rc_date) and scratched-horse filtering.</p>
+        <div id="leakage-audit-grid" class="summary-grid"></div>
+      </div>
+      <div class="card">
         <h2 data-i18n="diag_fi_title">Top Feature Importances (Win Model — Permutation Importance)</h2>
         <p class="muted" data-i18n="diag_fi_desc">Measured on held-out chronological validation races (last 20% of dates, zero data leakage).</p>
         <div id="fi-chart" class="fi-chart"></div>
@@ -448,6 +453,6 @@
     </footer>
   </div>
 
-  <script src="/static/app.js?v=29"></script>
+  <script src="/static/app.js?v=30"></script>
 </body>
 </html>

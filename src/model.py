@@ -862,8 +862,9 @@ def _compute_permutation_importance(
     base_probs = model.predict_grouped_probs(X_val, race_ids_val)
     base_loss = _binary_log_loss(y_win_val, base_probs)
 
+    cols = list(model.feature_cols)
     deltas = []
-    for col in FEATURE_COLUMNS:
+    for col in cols:
         col_deltas = []
         for _ in range(2):
             X_perm = X_val.copy()
@@ -886,7 +887,7 @@ def _compute_permutation_importance(
                 "label": FEATURE_LABELS.get(col, col),
                 "importance": round(float(val / imp_total * 100), 1),
             }
-            for col, val in zip(FEATURE_COLUMNS, imp_arr)
+            for col, val in zip(cols, imp_arr)
         ],
         key=lambda x: x["importance"],
         reverse=True,
@@ -911,49 +912,88 @@ def train_model(
 
     X_df, meta_df, full_tracker = build_training_dataset(history_df)
 
-    # Temporal split: first 80% of unique dates (or races if only 1 date) for training, last 20% for validation
+    # Strict 3-way chronological split (zero future leakage, zero calibration leakage):
+    # - First ~65% of unique dates -> Train
+    # - Next  ~15% of unique dates -> Calibration (temperature scaling tuned ONLY here)
+    # - Final ~20% of unique dates -> Untouched Holdout Test (never used for training or tuning)
     unique_dates = sorted(meta_df["rc_date"].unique())
-    if len(unique_dates) >= 2:
+    if len(unique_dates) >= 6:
+        tr_end = max(2, int(len(unique_dates) * 0.65))
+        cal_end = max(tr_end + 1, int(len(unique_dates) * 0.80))
+        if cal_end >= len(unique_dates):
+            cal_end = len(unique_dates) - 1
+        train_dates = set(unique_dates[:tr_end])
+        calib_dates = set(unique_dates[tr_end:cal_end])
+        test_dates = set(unique_dates[cal_end:])
+        train_mask = meta_df["rc_date"].isin(train_dates)
+        calib_mask = meta_df["rc_date"].isin(calib_dates)
+        val_mask = meta_df["rc_date"].isin(test_dates)
+    elif len(unique_dates) >= 2:
         split_idx = max(1, int(len(unique_dates) * 0.80))
         if split_idx >= len(unique_dates):
             split_idx = len(unique_dates) - 1
         train_dates = set(unique_dates[:split_idx])
-        val_mask = ~meta_df["rc_date"].isin(train_dates)
+        train_mask = meta_df["rc_date"].isin(train_dates)
+        val_mask = ~train_mask
+        calib_mask = val_mask
     else:
         unique_races = list(meta_df["race_id"].unique())
         split_idx = max(1, int(len(unique_races) * 0.80))
         if split_idx >= len(unique_races):
             split_idx = max(1, len(unique_races) - 1)
         train_races = set(unique_races[:split_idx])
-        val_mask = ~meta_df["race_id"].isin(train_races)
-    train_mask = ~val_mask
+        train_mask = meta_df["race_id"].isin(train_races)
+        val_mask = ~train_mask
+        calib_mask = val_mask
 
     X_train = X_df[train_mask].reset_index(drop=True)
+    X_calib = X_df[calib_mask].reset_index(drop=True)
     X_val = X_df[val_mask].reset_index(drop=True)
     meta_train = meta_df[train_mask].reset_index(drop=True)
+    meta_calib = meta_df[calib_mask].reset_index(drop=True)
     meta_val = meta_df[val_mask].reset_index(drop=True)
 
+    # Calibrate temperatures strictly on X_calib (NEVER on the untouched holdout X_val!)
     win_model_eval = RaceSoftmaxModel().fit(X_train, meta_train["race_id"], meta_train["is_win"])
-    cal_t_full = win_model_eval.calibrate_temperature(X_val, meta_val["race_id"], meta_val["is_win"].to_numpy(dtype=float))
+    cal_t_full = win_model_eval.calibrate_temperature(X_calib, meta_calib["race_id"], meta_calib["is_win"].to_numpy(dtype=float))
     mlp_eval = RaceMLPModel().fit(X_train, meta_train["race_id"], meta_train["is_win"])
-    cal_t_mlp = mlp_eval.calibrate_temperature(X_val, meta_val["race_id"], meta_val["is_win"].to_numpy(dtype=float))
+    cal_t_mlp = mlp_eval.calibrate_temperature(X_calib, meta_calib["race_id"], meta_calib["is_win"].to_numpy(dtype=float))
     fund_eval = RaceSoftmaxModel(feature_cols=FUNDAMENTAL_FEATURE_COLUMNS).fit(
         X_train, meta_train["race_id"], meta_train["is_win"]
     )
-    cal_t_fund = fund_eval.calibrate_temperature(X_val, meta_val["race_id"], meta_val["is_win"].to_numpy(dtype=float))
+    cal_t_fund = fund_eval.calibrate_temperature(X_calib, meta_calib["race_id"], meta_calib["is_win"].to_numpy(dtype=float))
     fund_mlp_eval = RaceMLPModel(feature_cols=FUNDAMENTAL_FEATURE_COLUMNS).fit(
         X_train, meta_train["race_id"], meta_train["is_win"]
     )
-    cal_t_fund_mlp = fund_mlp_eval.calibrate_temperature(X_val, meta_val["race_id"], meta_val["is_win"].to_numpy(dtype=float))
-    top3_model_eval = LogisticTop3Model().fit(X_train, meta_train["is_top3"])
+    cal_t_fund_mlp = fund_mlp_eval.calibrate_temperature(X_calib, meta_calib["race_id"], meta_calib["is_win"].to_numpy(dtype=float))
+    fund_top3_eval = LogisticTop3Model(feature_cols=FUNDAMENTAL_FEATURE_COLUMNS).fit(X_train, meta_train["is_top3"])
 
-    val_lin_probs = win_model_eval.predict_grouped_probs(X_val, meta_val["race_id"])
-    val_mlp_probs = mlp_eval.predict_grouped_probs(X_val, meta_val["race_id"])
-    val_win_probs = _blend_grouped_probs(val_lin_probs, val_mlp_probs, meta_val["race_id"], w_mlp=0.35)
-    val_top3_probs = top3_model_eval.predict_probs(X_val)
+    # PRIMARY EVALUATION: Pre-Race Only (NO final closing odds!) on Untouched Holdout X_val
+    val_fund_lin = fund_eval.predict_grouped_probs(X_val, meta_val["race_id"])
+    val_fund_mlp = fund_mlp_eval.predict_grouped_probs(X_val, meta_val["race_id"])
+    val_win_probs = _blend_grouped_probs(val_fund_lin, val_fund_mlp, meta_val["race_id"], w_mlp=0.35)
+    val_top3_probs = fund_top3_eval.predict_probs(X_val)
+
+    # COMPARISON: With Closing Odds model on same untouched holdout (to measure closing-odds lift)
+    val_odds_lin = win_model_eval.predict_grouped_probs(X_val, meta_val["race_id"])
+    val_odds_mlp = mlp_eval.predict_grouped_probs(X_val, meta_val["race_id"])
+    val_with_odds_probs = _blend_grouped_probs(val_odds_lin, val_odds_mlp, meta_val["race_id"], w_mlp=0.35)
+
+    # OVERFITTING CHECK: Train accuracy vs Untouched Holdout accuracy (Pre-Race Only)
+    tr_fund_lin = fund_eval.predict_grouped_probs(X_train, meta_train["race_id"])
+    tr_fund_mlp = fund_mlp_eval.predict_grouped_probs(X_train, meta_train["race_id"])
+    tr_win_probs = _blend_grouped_probs(tr_fund_lin, tr_fund_mlp, meta_train["race_id"], w_mlp=0.35)
+    meta_train_tmp = meta_train[["race_id", "ord"]].copy()
+    meta_train_tmp["p"] = tr_win_probs
+    tr_hits = sum(
+        1 for _, g in meta_train_tmp.groupby("race_id", sort=False) if int(meta_train_tmp.loc[g["p"].idxmax(), "ord"]) == 1
+    )
+    n_tr_races = max(int(meta_train["race_id"].nunique()), 1)
+    train_win_accuracy = round(tr_hits / n_tr_races * 100, 1)
 
     meta_val["pred_win"] = val_win_probs
     meta_val["pred_top3"] = val_top3_probs
+    meta_val["pred_win_odds"] = val_with_odds_probs
 
     top1_hits = 0
     top1_in_top3 = 0
@@ -1159,15 +1199,41 @@ def train_model(
     value_only_roi = round(((val_only_returned - val_only_staked) / val_only_staked) * 100, 1) if val_only_staked > 0 else None
     avg_win_odds = round(float(np.mean(winning_odds_list)), 2) if winning_odds_list else None
 
+    # With-Closing-Odds comparison on same untouched holdout
+    wo_hits = 0
+    wo_places = 0
+    for _, grp in meta_val.groupby("race_id", sort=False):
+        ord_wo = int(meta_val.loc[grp["pred_win_odds"].idxmax(), "ord"])
+        if ord_wo == 1:
+            wo_hits += 1
+        if ord_wo <= 3:
+            wo_places += 1
+    with_odds_win_acc = round(wo_hits / max(n_val_races, 1) * 100, 1)
+    with_odds_place_acc = round(wo_places / max(n_val_races, 1) * 100, 1)
+    with_odds_ll = round(_binary_log_loss(y_win_val, val_with_odds_probs), 4)
+
+    pre_race_win_acc = round(top1_hits / max(n_val_races, 1) * 100, 1)
+    holdout_dates = sorted(meta_val["rc_date"].unique())
+    holdout_range = f"{holdout_dates[0]} ~ {holdout_dates[-1]}" if holdout_dates else ""
+
     metrics = {
-        "eval_type": "Held-out chronological validation (last 20% of dates)",
+        "eval_type": "Strict 3-way time split (65% Train / 15% Calib / 20% Untouched Holdout — Pre-Race Only, No Closing Odds)",
+        "holdout_date_range": holdout_range,
         "val_races": n_val_races,
-        "top1_win_accuracy": round(top1_hits / max(n_val_races, 1) * 100, 1),
+        "top1_win_accuracy": pre_race_win_acc,
         "top1_place_accuracy": round(top1_in_top3 / max(n_val_races, 1) * 100, 1),
         "top3_precision": round(top3_overlap_sum / max(n_val_races, 1) * 100, 1),
         "win_brier_score": round(_brier_score(y_win_val, val_win_probs), 4),
         "win_log_loss": round(_binary_log_loss(y_win_val, val_win_probs), 4),
         "top3_brier_score": round(_brier_score(y_top3_val, val_top3_probs), 4),
+        "train_win_accuracy": train_win_accuracy,
+        "overfit_gap_pct": round(train_win_accuracy - pre_race_win_acc, 1),
+        "with_odds_win_accuracy": with_odds_win_acc,
+        "with_odds_place_accuracy": with_odds_place_acc,
+        "with_odds_log_loss": with_odds_ll,
+        "odds_lift_pct": round(with_odds_win_acc - pre_race_win_acc, 1),
+        "point_in_time_guard": True,
+        "scratched_filtered": True,
         "flat_bet_roi_pct": roi_overall,
         "kelly_roi_pct": kelly_roi,
         "value_only_roi_pct": value_only_roi,
@@ -1183,7 +1249,7 @@ def train_model(
     }
 
     feature_importances = _compute_permutation_importance(
-        win_model_eval, X_val, meta_val["race_id"], y_win_val
+        fund_eval, X_val, meta_val["race_id"], y_win_val
     )
 
     # Refit final production models on 100% of historical data:

@@ -206,15 +206,15 @@ class HistoricalStatsTracker:
         self.horse_sectionals: dict[str, list[dict[str, Any]]] = defaultdict(list)
         self.horse_sire: dict[str, str] = {}
         self.horse_last_weight: dict[str, float] = {}
-        self.horse_last_jockey: dict[str, str] = {}
-        # sire_name -> list of (ord, dist_cat_ko)
-        self.sire: dict[str, list[tuple[int, str]]] = defaultdict(list)
+        self.horse_jockey_hist: dict[str, list[tuple[datetime, str]]] = defaultdict(list)
+        # sire_name -> list of (rc_dt, ord, dist_cat_ko)
+        self.sire: dict[str, list[tuple[datetime, int, str]]] = defaultdict(list)
         # jockey_name -> list of (rc_dt, ord, meet)
         self.jockey: dict[str, list[tuple[datetime, int, int]]] = defaultdict(list)
         # trainer_name -> list of (rc_dt, ord)
         self.trainer: dict[str, list[tuple[datetime, int]]] = defaultdict(list)
-        self.combo: dict[tuple[str, str], list[int]] = defaultdict(list)
-        self.hr_jk: dict[tuple[str, str], list[int]] = defaultdict(list)
+        self.combo: dict[tuple[str, str], list[tuple[datetime, int]]] = defaultdict(list)
+        self.hr_jk: dict[tuple[str, str], list[tuple[datetime, int]]] = defaultdict(list)
 
     def _horse_key(self, row: dict[str, Any]) -> str:
         name = str(row.get("hr_name") or "").strip()
@@ -244,7 +244,9 @@ class HistoricalStatsTracker:
             if explicit in ("선행", "선입", "추입"):
                 return explicit
         hr_key = self._horse_key(row)
-        h_hist = self.horse.get(hr_key, [])
+        rc_dt = _parse_date(str(row.get("rc_date", "20991231")))
+        # Strict point-in-time guard: ONLY look at races strictly BEFORE rc_dt (zero same-day/future leakage!)
+        h_hist = [r for r in self.horse.get(hr_key, []) if r[0] < rc_dt]
         if h_hist:
             valid_early = [r[4] for r in h_hist[-5:] if r[4] > 0]
             if valid_early:
@@ -266,9 +268,10 @@ class HistoricalStatsTracker:
     def get_sectional_summary(self, row: dict[str, Any]) -> dict[str, Any]:
         """Return recent average S1F, G3F, G1F, 2C-3C-4C corners, and best/last final time."""
         hr_key = self._horse_key(row)
+        rc_dt = _parse_date(str(row.get("rc_date", "20991231")))
         rc_dist = int(row.get("rc_dist") or 1200)
-        secs = self.horse_sectionals.get(hr_key, [])
-        h_hist = self.horse.get(hr_key, [])
+        secs = [s for s in self.horse_sectionals.get(hr_key, []) if (s.get("rc_dt") is None or s["rc_dt"] < rc_dt)]
+        h_hist = [r for r in self.horse.get(hr_key, []) if r[0] < rc_dt]
         recent_finishes = "-".join(str(r[1]) for r in h_hist[-5:]) if h_hist else None
         if not secs:
             return {
@@ -348,7 +351,9 @@ class HistoricalStatsTracker:
         dist_cat_ko, _ = get_distance_category(rc_dist)
         cond = str(row.get("track_cond", "양호") or "양호")
 
-        h_hist = self.horse.get(hr_key, [])
+        # Strict point-in-time filter (dt < rc_dt) so re-predicting a past race after results sync
+        # produces 100% identical pre-race features with zero post-race/future leakage!
+        h_hist = [r for r in self.horse.get(hr_key, []) if r[0] < rc_dt]
         n_h = len(h_hist)
         if n_h > 0:
             ords = [r[1] for r in h_hist]
@@ -395,8 +400,8 @@ class HistoricalStatsTracker:
             days_since = 35
             is_layoff = 0.0
 
-        # Pedigree / Sire bloodline stats (말혈통)
-        s_hist = self.sire.get(sire_key, []) if sire_key else []
+        # Pedigree / Sire bloodline stats (말혈통) — strictly point-in-time dt < rc_dt
+        s_hist = [(o, dc) for dt, o, dc in self.sire.get(sire_key, []) if dt < rc_dt] if sire_key else []
         n_s = len(s_hist)
         sire_win_rate = _smoothed_rate(sum(1 for o, _ in s_hist if o == 1), n_s, 0.10, 12.0)
         sire_top3_rate = _smoothed_rate(sum(1 for o, _ in s_hist if o <= 3), n_s, 0.30, 12.0)
@@ -405,33 +410,33 @@ class HistoricalStatsTracker:
             sum(1 for o in s_dist if o <= 3), len(s_dist), sire_top3_rate, 6.0
         )
 
-        # Jockey & Trainer (overall, last-30-day form, track-specific, and horse-jockey pair)
+        # Jockey & Trainer (strictly point-in-time dt < rc_dt: overall, last-30-day, track-specific, and horse-jockey pair)
         meet_i = int(row.get("meet") or 1)
-        j_hist = self.jockey.get(jk_key, [])
+        j_hist = [r for r in self.jockey.get(jk_key, []) if r[0] < rc_dt]
         n_j = len(j_hist)
         jk_win_rate = _smoothed_rate(sum(1 for _, o, _ in j_hist if o == 1), n_j, 0.10, 10.0)
         jk_top3_rate = _smoothed_rate(sum(1 for _, o, _ in j_hist if o <= 3), n_j, 0.30, 10.0)
 
-        j_30 = [o for dt, o, _ in j_hist if 0 <= (rc_dt - dt).days <= 30]
+        j_30 = [o for dt, o, _ in j_hist if 0 < (rc_dt - dt).days <= 30]
         jk_recent30_win_rate = _smoothed_rate(sum(1 for o in j_30 if o == 1), len(j_30), jk_win_rate, 6.0)
 
         j_trk = [o for _, o, m in j_hist if m == meet_i]
         jk_track_win_rate = _smoothed_rate(sum(1 for o in j_trk if o == 1), len(j_trk), jk_win_rate, 6.0)
 
-        hj_hist = self.hr_jk.get((hr_key, jk_key), []) if (hr_key and jk_key) else []
+        hj_hist = [o for dt, o in self.hr_jk.get((hr_key, jk_key), []) if dt < rc_dt] if (hr_key and jk_key) else []
         hr_jk_top3_rate = _smoothed_rate(
             sum(1 for o in hj_hist if o <= 3), len(hj_hist), (hr_top3_rate + jk_top3_rate) / 2.0, 3.0
         )
 
-        t_hist = self.trainer.get(tr_key, [])
+        t_hist = [r for r in self.trainer.get(tr_key, []) if r[0] < rc_dt]
         n_t = len(t_hist)
         tr_win_rate = _smoothed_rate(sum(1 for _, o in t_hist if o == 1), n_t, 0.10, 10.0)
         tr_top3_rate = _smoothed_rate(sum(1 for _, o in t_hist if o <= 3), n_t, 0.30, 10.0)
 
-        t_30 = [o for dt, o in t_hist if 0 <= (rc_dt - dt).days <= 30]
+        t_30 = [o for dt, o in t_hist if 0 < (rc_dt - dt).days <= 30]
         tr_recent30_win_rate = _smoothed_rate(sum(1 for o in t_30 if o == 1), len(t_30), tr_win_rate, 6.0)
 
-        c_hist = self.combo.get((jk_key, tr_key), [])
+        c_hist = [o for dt, o in self.combo.get((jk_key, tr_key), []) if dt < rc_dt]
         jk_tr_top3_rate = _smoothed_rate(
             sum(1 for o in c_hist if o <= 3), len(c_hist), (jk_top3_rate + tr_top3_rate) / 2.0, 5.0
         )
@@ -466,11 +471,12 @@ class HistoricalStatsTracker:
             h_1yr = [r[1] for r in h_hist if 0 <= (rc_dt - r[0]).days <= 365]
             hr_1yr_win_rate = _smoothed_rate(sum(1 for o in h_1yr if o == 1), len(h_1yr), hr_win_rate, 3.0)
 
-        # Jockey change & upgrade delta (기수 교체 및 승률 상승폭)
-        prev_jk = self.horse_last_jockey.get(hr_key, "")
+        # Jockey change & upgrade delta (기수 교체 및 승률 상승폭) — strictly point-in-time dt < rc_dt
+        prior_jks = [jk for dt, jk in self.horse_jockey_hist.get(hr_key, []) if dt < rc_dt]
+        prev_jk = prior_jks[-1] if prior_jks else ""
         if prev_jk and jk_key and prev_jk != jk_key:
             jk_changed = 1.0
-            prev_j_hist = self.jockey.get(prev_jk, [])
+            prev_j_hist = [r for r in self.jockey.get(prev_jk, []) if r[0] < rc_dt]
             prev_jk_win_rate = _smoothed_rate(sum(1 for _, o, _ in prev_j_hist if o == 1), len(prev_j_hist), 0.10, 10.0)
             jk_upgrade_delta = jk_win_rate - prev_jk_win_rate
         else:
@@ -569,6 +575,7 @@ class HistoricalStatsTracker:
             o4_v = row.get("ord4c")
             self.horse_sectionals[hr_key].append(
                 {
+                    "rc_dt": rc_dt,
                     "rc_dist": rc_dist,
                     "rc_time": rc_time_f,
                     "speed_mps": speed_mps,
@@ -584,20 +591,20 @@ class HistoricalStatsTracker:
             )
             if sire_key:
                 self.horse_sire[hr_key] = sire_key
-                self.sire[sire_key].append((ord_int, dist_cat_ko))
+                self.sire[sire_key].append((rc_dt, ord_int, dist_cat_ko))
             wg_hr_val = row.get("wg_hr")
             if wg_hr_val is not None and not pd.isna(wg_hr_val) and float(wg_hr_val) > 200:
                 self.horse_last_weight[hr_key] = float(wg_hr_val)
             meet_i = int(row.get("meet") or 1)
             if jk_key:
-                self.horse_last_jockey[hr_key] = jk_key
+                self.horse_jockey_hist[hr_key].append((rc_dt, jk_key))
                 self.jockey[jk_key].append((rc_dt, ord_int, meet_i))
                 if hr_key:
-                    self.hr_jk[(hr_key, jk_key)].append(ord_int)
+                    self.hr_jk[(hr_key, jk_key)].append((rc_dt, ord_int))
             if tr_key:
                 self.trainer[tr_key].append((rc_dt, ord_int))
             if jk_key and tr_key:
-                self.combo[(jk_key, tr_key)].append(ord_int)
+                self.combo[(jk_key, tr_key)].append((rc_dt, ord_int))
 
 
 def build_race_feature_rows(

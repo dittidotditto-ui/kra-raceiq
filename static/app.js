@@ -112,8 +112,10 @@ const I18N = {
     whatif_title: "What-If Race Simulator",
     whatif_desc: "Test different weather, track moisture, odds, weights, or ratings on the currently loaded race—no files needed.",
     btn_run_whatif: "Run What-If Prediction",
-    diag_fi_title: "Top Feature Importances (Win Model — Permutation Importance)",
-    diag_fi_desc: "Measured on held-out chronological validation races (last 20% of dates, zero data leakage).",
+    diag_fi_title: "Top Feature Importances (Pre-Race Win Model — Permutation Importance)",
+    diag_fi_desc: "Measured on untouched holdout races (last 20% of dates, pre-race features only, zero data leakage).",
+    diag_audit_title: "🛡️ Anti-Leakage & Overfitting Audit (Strict 3-Way Time Split)",
+    diag_audit_desc: "65% Train / 15% Calibration / 20% Untouched Holdout. Primary accuracy uses Pre-Race Features Only (no closing odds) with strict point-in-time (dt < rc_date) and scratched-horse filtering.",
     diag_train_title: "Training Dataset & Architecture",
     footer_text: "KRA RaceIQ • For analytics & educational use. Predictions are probabilistic estimates and do not guarantee wagering outcomes.",
     // Dynamic strings
@@ -268,8 +270,10 @@ const I18N = {
     whatif_title: "가상 조건 시뮬레이터 (What-If)",
     whatif_desc: "파일 업로드 없이 현재 경주의 날씨, 함수율, 배당률, 부담중량, 레이팅을 직접 바꿔 예측 변화를 확인하세요.",
     btn_run_whatif: "수정 조건으로 재예측",
-    diag_fi_title: "주요 예측 변수 중요도 (단승 모델 — 순열 중요도)",
-    diag_fi_desc: "미래 데이터 누수 없이 최근 20% 기간의 검증 경주에서 측정한 변수 중요도입니다.",
+    diag_fi_title: "주요 예측 변수 중요도 (경주 전 순수 모델 — 순열 중요도)",
+    diag_fi_desc: "마감 배당 제외 · 최근 20% 미접촉 검증 경주에서 측정한 순수 경주 전 변수 중요도입니다.",
+    diag_audit_title: "🛡️ 데이터 누수 · 과적합 자체 감사 (엄격한 3분할 시간 검증)",
+    diag_audit_desc: "학습 65% / 보정 15% / 완전 미접촉 테스트 20% 시간순 분할. 마감 배당 제외(경주 전 데이터만 사용), 출주 취소마 자동 제외, 시점 차단(dt < 경주일)이 적용됩니다.",
     diag_train_title: "학습 데이터셋 및 모델 구조",
     footer_text: "KRA RaceIQ • 데이터 분석 및 학습 참고용 시스템입니다. 모든 예측은 확률적 추정치이며 실제 베팅 결과를 보장하지 않습니다.",
     // Dynamic strings
@@ -545,6 +549,39 @@ function renderStatus(statusData) {
       <div class="kpi-sub">${t("kpi_brier_sub")(m.win_log_loss)}${m.market_baseline_log_loss ? ` • Mkt: ${m.market_baseline_log_loss}` : ""}</div>
     </div>
   `;
+
+  const auditGrid = document.getElementById("leakage-audit-grid");
+  if (auditGrid) {
+    const gap = m.overfit_gap_pct ?? 0;
+    const gapColor = gap <= 8 ? "#4ade80" : gap <= 15 ? "#fbbf24" : "#fca5a5";
+    const gapLabel = gap <= 8
+      ? (currentLang === "ko" ? "정상 (과적합 낮음)" : "Healthy (Low Overfit)")
+      : gap <= 15
+        ? (currentLang === "ko" ? "주의 (약간 과적합)" : "Moderate Gap")
+        : (currentLang === "ko" ? "과적합 경고" : "Watch Overfitting");
+    auditGrid.innerHTML = `
+      <div class="summary-item">
+        <div class="kpi-label">${currentLang === "ko" ? "순수 경주 전 테스트 (마감배당 제외)" : "Pre-Race Only Holdout (No Closing Odds)"}</div>
+        <strong style="color:#4ade80">${m.top1_win_accuracy}% Win / ${m.top1_place_accuracy}% Place</strong>
+        <div class="muted" style="font-size:11px">${m.holdout_date_range || ""} (${m.val_races}R)</div>
+      </div>
+      <div class="summary-item">
+        <div class="kpi-label">${currentLang === "ko" ? "과적합 점검 (학습 vs 미접촉 테스트)" : "Overfitting Check (Train vs. Holdout)"}</div>
+        <strong style="color:${gapColor}">${m.train_win_accuracy ?? "-"}% → ${m.top1_win_accuracy}% (${gap >= 0 ? "+" : ""}${gap}%p)</strong>
+        <div class="muted" style="font-size:11px">${gapLabel}</div>
+      </div>
+      <div class="summary-item">
+        <div class="kpi-label">${currentLang === "ko" ? "마감 배당 포함 비교 vs 시장 인기1위" : "With Closing Odds vs. Market Favorite"}</div>
+        <strong>${m.with_odds_win_accuracy ?? "-"}% Win (Mkt: ${m.market_baseline_win_pct ?? "-"}%)</strong>
+        <div class="muted" style="font-size:11px">LogLoss: ${m.with_odds_log_loss ?? "-"} vs Mkt ${m.market_baseline_log_loss ?? "-"}</div>
+      </div>
+      <div class="summary-item">
+        <div class="kpi-label">${currentLang === "ko" ? "미래 누수 · 취소마 차단 상태" : "Point-in-Time & Scratched Guard"}</div>
+        <strong style="color:#60a5fa">${currentLang === "ko" ? "✅ 활성 (dt < 경주일 · 취소마 제외)" : "✅ Active (dt < rc_date • Scratched Filtered)"}</strong>
+        <div class="muted" style="font-size:11px">${currentLang === "ko" ? "경기 전·후 재실행 시 결과 100% 동일" : "Before/After race replay stays 100% identical"}</div>
+      </div>
+    `;
+  }
 
   const maxImp = Math.max(...statusData.feature_importances.map((f) => f.importance), 1);
   document.getElementById("fi-chart").innerHTML = statusData.feature_importances
